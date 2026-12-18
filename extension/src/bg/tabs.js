@@ -1,0 +1,201 @@
+import { ext, hasTabGroups, sleep, ToolError, withTimeout } from '../lib/ext.js';
+
+/**
+ * Waits for a navigation started after this call to finish loading.
+ * Resolves { timedOut } and also handles same-document (hash) navigations.
+ */
+export function waitForNavigation(tabId, { timeoutMs = 25_000 } = {}) {
+  let cleanup;
+  const promise = new Promise((resolve) => {
+    let loading = false;
+    let quietTimer = null;
+    const done = (timedOut) => {
+      cleanup();
+      resolve({ timedOut });
+    };
+    const onUpdated = (id, info) => {
+      if (id !== tabId) return;
+      if (info.status === 'loading') {
+        loading = true;
+        clearTimeout(quietTimer);
+      }
+      if (info.status === 'complete' && loading) done(false);
+      if (info.url && !loading && !info.status) {
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(() => !loading && done(false), 600);
+      }
+    };
+    const onRemoved = (id) => id === tabId && done(false);
+    const timer = setTimeout(() => done(true), timeoutMs);
+    cleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(quietTimer);
+      ext.tabs.onUpdated.removeListener(onUpdated);
+      ext.tabs.onRemoved.removeListener(onRemoved);
+    };
+    ext.tabs.onUpdated.addListener(onUpdated);
+    ext.tabs.onRemoved.addListener(onRemoved);
+  });
+  return { promise, cancel: () => cleanup?.() };
+}
+
+/**
+ * Waits until a tab finishes loading, whether or not loading already started.
+ * With `expectWeb`, an initial about:blank does not count as loaded.
+ */
+export function waitForComplete(tabId, timeoutMs = 25_000, { expectWeb = false } = {}) {
+  return new Promise((resolve) => {
+    let finished = false;
+    let poll = null;
+    const loaded = (tab) => tab.status === 'complete' && (!expectWeb || (tab.url && tab.url !== 'about:blank'));
+    const finish = (timedOut) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      ext.tabs.onUpdated.removeListener(onUpdated);
+      ext.tabs.onRemoved.removeListener(onRemoved);
+      resolve({ timedOut });
+    };
+    const onUpdated = (id, info, tab) => {
+      if (id === tabId && info.status === 'complete' && (!tab || loaded(tab))) finish(false);
+    };
+    const onRemoved = (id) => id === tabId && finish(false);
+    const timer = setTimeout(() => finish(true), timeoutMs);
+    ext.tabs.onUpdated.addListener(onUpdated);
+    ext.tabs.onRemoved.addListener(onRemoved);
+    const check = async () => {
+      const tab = await ext.tabs.get(tabId).catch(() => null);
+      if (!tab || loaded(tab)) finish(false);
+    };
+    check();
+    poll = setInterval(check, 250);
+  });
+}
+
+/**
+ * Watches a tab while an action runs: did it start loading, change URL or open tabs?
+ * Call settle() after the action to wait for any navigation it caused.
+ */
+export function watchActivity(tabId) {
+  const seen = { loading: false, complete: false, urlChanged: false, newTabs: [] };
+  let markLoading;
+  const loadingStarted = new Promise((resolve) => {
+    markLoading = resolve;
+  });
+  const onUpdated = (id, info) => {
+    if (id !== tabId) return;
+    if (info.status === 'loading') {
+      seen.loading = true;
+      markLoading();
+    }
+    if (info.status === 'complete' && seen.loading) seen.complete = true;
+    if (info.url) seen.urlChanged = true;
+  };
+  const onCreated = (tab) => {
+    if (tab.openerTabId === tabId) seen.newTabs.push(tab.id);
+  };
+  ext.tabs.onUpdated.addListener(onUpdated);
+  ext.tabs.onCreated.addListener(onCreated);
+  const stop = () => {
+    ext.tabs.onUpdated.removeListener(onUpdated);
+    ext.tabs.onCreated.removeListener(onCreated);
+  };
+  return {
+    seen,
+    stop,
+    loadingStarted,
+    async settle(quietMs = 350, maxMs = 20_000) {
+      await sleep(quietMs);
+      if (seen.loading && !seen.complete) {
+        const end = Date.now() + maxMs;
+        while (!seen.complete && Date.now() < end) {
+          await sleep(100);
+          const t = await ext.tabs.get(tabId).catch(() => null);
+          if (!t) break;
+          if (t.status === 'complete') seen.complete = true;
+        }
+      }
+      stop();
+      return seen;
+    },
+  };
+}
+
+/** Adds a tab to the session's tab group (Chromium and Firefox with tab group support). */
+export async function groupTab(state, session, tabId) {
+  if (!hasTabGroups) return;
+  try {
+    const tab = await ext.tabs.get(tabId);
+    if (session.groupId != null) {
+      try {
+        const group = await ext.tabGroups.get(session.groupId);
+        if (group.windowId === tab.windowId) {
+          await ext.tabs.group({ groupId: session.groupId, tabIds: [tabId] });
+          return;
+        }
+      } catch {
+        session.groupId = null;
+      }
+    }
+    const groupId = await ext.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
+    await ext.tabGroups.update(groupId, { title: state.groupTitle(session), color: 'orange', collapsed: false });
+    session.groupId = groupId;
+    state.save();
+  } catch {
+    // Grouping is cosmetic; ignore failures (for example in popup windows).
+  }
+}
+
+async function targetWindow(state, session, placement) {
+  if (placement === 'window') {
+    if (session.windowId != null) {
+      const win = await ext.windows.get(session.windowId).catch(() => null);
+      if (win) return win.id;
+    }
+    return null;
+  }
+  const win = await ext.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  if (win && win.type === 'normal') return win.id;
+  const all = await ext.windows.getAll({ windowTypes: ['normal'] });
+  return all[0]?.id ?? null;
+}
+
+/** Opens a tab owned by the session and makes it current. */
+export async function openAgentTab(state, session, url, { background = false, placement = 'current', openerTabId } = {}) {
+  let tab;
+  const windowId = await targetWindow(state, session, placement);
+  if (windowId == null) {
+    const win = await ext.windows.create({ url, focused: !background, type: 'normal' });
+    tab = win.tabs?.[0] ?? (await ext.tabs.query({ windowId: win.id }))[0];
+    if (placement === 'window') {
+      session.windowId = win.id;
+    }
+  } else {
+    const props = { windowId, url, active: !background };
+    if (openerTabId != null) props.openerTabId = openerTabId;
+    tab = await ext.tabs.create(props);
+  }
+  state.addTab(session, tab.id);
+  await groupTab(state, session, tab.id);
+  return tab;
+}
+
+export function tabLine(tab, { current, scope } = {}) {
+  const title = (tab.title || '(untitled)').slice(0, 80);
+  const tag = scope === 'shared' ? ' (shared by user)' : '';
+  return `${current ? '*' : ' '} [${tab.id}] ${title} — ${tab.url || tab.pendingUrl || 'about:blank'}${tag}`;
+}
+
+export function footer(tab) {
+  if (!tab) return '';
+  return `\n\nTab ${tab.id}: ${(tab.title || '(untitled)').slice(0, 80)} — ${tab.url || tab.pendingUrl || ''}`;
+}
+
+export async function getTab(tabId) {
+  const tab = await ext.tabs.get(tabId).catch(() => null);
+  if (!tab) throw new ToolError(`Tab ${tabId} no longer exists. Call tabs_list.`);
+  return tab;
+}
+
+export { withTimeout };

@@ -1,0 +1,23 @@
+{
+  "name": "trap-in-chrome",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser extension and local MCP server that let AI apps use your browser with your consent.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "release": "node scripts/build.mjs --release",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "smoke": "node scripts/smoke.mjs",
+    "icons": "node scripts/icons.mjs",
+    "check": "node scripts/check.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TrapstarKS/trap-in-chrome.git"
+  },
+  "license": "MIT"
+}

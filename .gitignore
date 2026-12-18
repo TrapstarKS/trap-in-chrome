@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.smoke/
+*.log
+.DS_Store
+web-ext-artifacts/
+.env
+.env.*
+hub.secret
+pairings.json

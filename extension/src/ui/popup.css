@@ -1,0 +1,156 @@
+body {
+  width: 348px;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+
+.stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.logo {
+  border-radius: 7px;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.brand strong {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.steps em {
+  color: var(--text);
+  font-style: normal;
+  font-weight: 600;
+}
+
+.pair-form {
+  display: flex;
+  gap: 8px;
+}
+
+.pair-form input {
+  flex: 1;
+  min-width: 0;
+  font: 600 18px/1.2 var(--mono);
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+  padding: 9px 8px;
+}
+
+.sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.sessions li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.sessions li span:last-child {
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notice {
+  border-color: rgba(232, 71, 106, 0.4);
+  background: rgba(232, 71, 106, 0.08);
+  font-size: 13px;
+}
+
+.site {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.site-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+  font: 700 14px/1 var(--font);
+  color: var(--muted);
+  text-transform: uppercase;
+  flex: 0 0 auto;
+}
+
+.site-text {
+  min-width: 0;
+}
+
+.site-name {
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.field select {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.spacer {
+  flex: 1;
+}

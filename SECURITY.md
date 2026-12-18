@@ -1,0 +1,27 @@
+# Security policy
+
+Trap in Chrome controls a real browser, so security reports get priority.
+
+## Reporting
+
+Please report vulnerabilities privately through GitHub's **Report a vulnerability** button on the repository's Security tab. Do not open a public issue. Include:
+
+- affected version, browser and OS;
+- steps to reproduce or a proof of concept;
+- the impact you expect, for example "a web page can send commands to the bridge".
+
+Please leave out pairing codes, keys and private browsing data. Mention whether you want public credit for the report.
+
+## Scope
+
+In scope:
+
+- anything that lets a web page, another extension, another local user or a remote party reach the bridge, pair, or control the browser;
+- anything that gets around tab scope, site consent, the pause switch or secret-field protections;
+- anything that leaks pairing keys or the hub secret.
+
+The design and its known limits are described in [docs/security.md](docs/security.md).
+
+## Supported versions
+
+Only the latest release gets security fixes.

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trap in Chrome</title>
+    <link rel="stylesheet" href="common.css" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="top">
+      <img src="../icons/icon-48.png" alt="" class="logo" width="28" height="28" />
+      <div class="brand">
+        <strong>Trap in Chrome</strong>
+        <span class="muted small" id="browser-label"></span>
+      </div>
+      <span class="chip" id="chip"><span class="dot"></span><span id="chip-text">Loading</span></span>
+    </header>
+
+    <main class="stack">
+      <section id="pair" class="card stack" hidden>
+        <div>
+          <h2>Connect your AI app</h2>
+          <p class="muted small">Pairing links this browser to the Trap in Chrome server on this computer.</p>
+        </div>
+        <ol class="steps">
+          <li>Add the Trap in Chrome MCP server to your AI app.</li>
+          <li>Ask the AI to <em>check the browser status</em>. It replies with a pairing code.</li>
+          <li>Enter the code below.</li>
+        </ol>
+        <form id="pair-form" class="pair-form" autocomplete="off">
+          <input id="code" type="text" spellcheck="false" placeholder="XXXX-XXXX" maxlength="9" aria-label="Pairing code" />
+          <button class="btn primary" type="submit" id="pair-button">Pair</button>
+        </form>
+        <p class="error" id="pair-error" role="alert"></p>
+      </section>
+
+      <section id="conn" class="card stack" hidden>
+        <div class="row">
+          <div>
+            <h2 id="conn-title"></h2>
+            <p class="muted small" id="conn-detail"></p>
+          </div>
+          <button id="retry" class="btn secondary small" hidden>Retry</button>
+        </div>
+        <ul id="sessions" class="sessions" hidden></ul>
+      </section>
+
+      <section id="pending" class="card notice" hidden>
+        <p id="pending-text"></p>
+      </section>
+
+      <section id="tab" class="card stack" hidden>
+        <div class="site">
+          <div class="site-icon" aria-hidden="true"></div>
+          <div class="site-text">
+            <div class="site-name" id="site-name"></div>
+            <div class="muted small" id="tab-owner"></div>
+          </div>
+        </div>
+        <label class="field">
+          <span>Site access</span>
+          <select id="site-access">
+            <option value="ask">Ask first</option>
+            <option value="session">Allowed until restart</option>
+            <option value="always">Always allow</option>
+            <option value="blocked">Block</option>
+          </select>
+        </label>
+        <button id="share" class="btn secondary full" type="button"></button>
+      </section>
+
+      <section class="card row control">
+        <div>
+          <h2>Agent control</h2>
+          <p class="muted small" id="pause-detail"></p>
+        </div>
+        <button id="pause" class="toggle" role="switch" aria-checked="true" aria-label="Allow agents to control this browser"></button>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <a href="#" id="open-settings">Settings</a>
+      <span class="muted">·</span>
+      <a href="https://github.com/TrapstarKS/trap-in-chrome#readme" target="_blank" rel="noopener">Help</a>
+      <span class="spacer"></span>
+      <span class="muted small" id="version"></span>
+    </footer>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

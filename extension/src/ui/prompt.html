@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Site access request · Trap in Chrome</title>
+    <link rel="stylesheet" href="common.css" />
+    <style>
+      body {
+        padding: 22px;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .head img {
+        border-radius: 8px;
+      }
+      .origin {
+        font: 700 20px/1.25 var(--font);
+        word-break: break-all;
+        letter-spacing: -0.01em;
+      }
+      .who {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .who strong {
+        color: var(--text);
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: auto;
+      }
+      .actions .primary {
+        grid-column: 1 / -1;
+        padding: 11px;
+        font-size: 14px;
+      }
+      .meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <img src="../icons/icon-48.png" width="32" height="32" alt="" />
+      <div>
+        <h1 style="font-size: 15px">Site access request</h1>
+        <div class="who" id="who"></div>
+      </div>
+    </div>
+    <div class="card stack">
+      <div class="origin" id="origin"></div>
+      <p class="muted small" id="explain">
+        If you allow it, the agent can read and interact with this site in tabs it opened or tabs you shared. It cannot read
+        your saved passwords or cookies, or use your other tabs.
+      </p>
+    </div>
+    <div class="actions" id="actions">
+      <button class="btn primary" id="session" type="button">Allow until browser restart</button>
+      <button class="btn secondary" id="always" type="button">Always allow</button>
+      <button class="btn danger" id="deny" type="button">Deny</button>
+    </div>
+    <div class="meta"><span id="countdown"></span><span>Trap in Chrome</span></div>
+    <script type="module" src="prompt.js"></script>
+  </body>
+</html>

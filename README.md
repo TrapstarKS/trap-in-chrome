@@ -1,0 +1,191 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="Trap in Chrome logo">
+</p>
+
+<h1 align="center">Trap in Chrome</h1>
+
+<p align="center">
+  Control Chrome, Opera GX and Firefox from an MCP client on your computer.<br>
+  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">19 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
+</p>
+
+---
+
+Ask your agent to open a site, follow a link, fill out a form or check a layout. Trap in Chrome connects your MCP client to your existing browser profile through two components.
+
+- **A browser extension** for Chrome, Opera GX and Firefox. Other Chromium browsers such as Edge and Brave should also work. It acts in the tabs you allow.
+- **A local MCP server** (`trap-in-chrome-mcp`). Your AI app starts it over stdio. It connects to the extension through an authenticated loopback bridge.
+
+Use it with a client that can start local MCP servers over stdio, such as Claude Code, Claude Desktop, Cursor, VS Code or Codex.
+
+- By default, you approve each new site.
+- Agents only see the tabs they opened and the tabs you share.
+- Pause new commands from the toolbar or the Stop button on the page.
+
+<p align="center">
+  <img src="docs/assets/popup.png" width="300" alt="Extension popup showing a connected agent session">
+  &nbsp;
+  <img src="docs/assets/prompt.png" width="330" alt="Site access request window">
+</p>
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Tools](#tools)
+- [How it works](#how-it-works)
+- [Safety model](#safety-model)
+- [Limitations](#limitations)
+- [Development](#development)
+- [Documentation](#documentation)
+
+## Quick start
+
+You need **Node.js 22 or newer** (tested on 24) and a supported browser: Chrome or another Chromium browser 116+, or Firefox for desktop 140+.
+
+### 1. Download
+
+Download **one browser package** and **the MCP server** from the [latest release](https://github.com/TrapstarKS/trap-in-chrome/releases/latest).
+
+| File | For |
+| --- | --- |
+| [`trap-in-chrome-chromium-0.1.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.1.0/trap-in-chrome-chromium-0.1.0.zip) | Chrome, Opera GX and other Chromium browsers |
+| [`trap-in-chrome-firefox-0.1.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.1.0/trap-in-chrome-firefox-0.1.0.zip) | Firefox |
+| [`trap-in-chrome-mcp-0.1.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.1.0/trap-in-chrome-mcp-0.1.0.zip) | The MCP server (all platforms) |
+| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.1.0/SHA256SUMS.txt) | Checksums |
+
+To verify just the files you downloaded, compare `shasum -a 256 *.zip` on macOS, `sha256sum *.zip` on Linux or `Get-FileHash *.zip` in PowerShell with the entries in `SHA256SUMS.txt`.
+
+### 2. Install the extension
+
+**Chrome (or Edge, Brave):** unzip the Chromium archive into a folder you will keep. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose that folder.
+
+**Opera GX:** unzip the Chromium archive. Open `opera://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
+
+**Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and pick the Firefox zip. Temporary add-ons are removed when Firefox restarts. For a permanent install, the add-on must be signed by Mozilla; see [docs/setup.md](docs/setup.md#firefox).
+
+Then pin the extension so its toolbar button stays visible.
+
+### 3. Add the MCP server to your AI app
+
+Unzip `trap-in-chrome-mcp-0.1.0.zip` to a permanent location. The server has no dependencies. Print a ready-made config with absolute paths:
+
+```sh
+node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
+```
+
+**Claude Code**
+
+```sh
+claude mcp add trap-in-chrome -- node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js
+```
+
+**Claude Desktop, Cursor, Windsurf and other JSON configs**
+
+```json
+{
+  "mcpServers": {
+    "trap-in-chrome": {
+      "command": "node",
+      "args": ["/path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js"]
+    }
+  }
+}
+```
+
+More clients (VS Code, Codex) are covered in [docs/setup.md](docs/setup.md#mcp-clients).
+
+### 4. Pair
+
+Ask your AI app to *check the browser status*. It calls `browser_status` and replies with a code such as `K7QM-3XPA`. Click the Trap in Chrome toolbar button and enter the code. Pairing happens once per browser profile.
+
+You can also pair from a terminal:
+
+```sh
+node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js pair
+```
+
+That's it. Ask your AI to "open example.com and summarize it". When it first visits a site, a small window asks you to allow it.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `browser_status` | Shows connected browsers and this session's tabs. Shows a pairing code when no browser is connected. |
+| `browser_select` | Chooses a browser when several are connected. |
+| `tabs_list` | Lists the tabs this session may use. |
+| `tab_open` | Opens a tab in the agent's tab group, optionally with a URL. |
+| `tab_select` | Switches the current tab. |
+| `tab_close` | Closes an agent tab, or releases a shared tab. |
+| `navigate` | Loads a URL, or goes back, forward or reloads. Reports redirects. |
+| `read_page` | Returns a compact accessibility outline with element refs like `e12`. |
+| `find` | Finds elements by words such as "search box" or by CSS selector. |
+| `get_text` | Returns readable page text as light Markdown, paginated. |
+| `click` | Clicks by ref or by screenshot coordinates. Handles new tabs and navigation. |
+| `hover` | Sends pointer events to an element. |
+| `type_text` | Types into inputs, text areas and rich editors. |
+| `fill_form` | Sets many fields in one call: text, selects, checkboxes, radios, dates. |
+| `press_key` | Presses keys and combos such as `Enter`, `Tab` or `Control+A`. |
+| `scroll` | Scrolls the page or an element, or scrolls an element into view. |
+| `wait_for` | Waits for text, an element, or a delay. |
+| `screenshot` | Captures the viewport or one element as JPEG or PNG. |
+| `batch` | Runs several steps in one call. |
+
+Full parameters and examples: [docs/tools.md](docs/tools.md).
+
+## How it works
+
+```
+AI app ──stdio/MCP──▶ trap-in-chrome-mcp ──ws://127.0.0.1:18727──▶ extension ──▶ your tabs
+                       (hub or peer)          (paired, mutually authenticated)
+```
+
+- The first server process takes the loopback port and becomes the **hub**. More AI apps can run at the same time: each starts its own server process, which joins the hub as a **peer**. If the hub exits, a peer takes over and browsers reconnect on their own.
+- Each browser profile pairs once and gets a 256-bit key. Every connection uses HMAC challenge and response **in both directions**, so the extension also checks it is talking to your server.
+- Each AI session gets its own tab group, named after the app (for example "Claude Code"). While an agent is acting, the tab shows a glowing frame with a **Stop** button.
+
+Details: [docs/architecture.md](docs/architecture.md).
+
+## Safety model
+
+- **Loopback only.** The bridge listens on `127.0.0.1`. It rejects web-page origins, unexpected `Host` headers (DNS rebinding) and unauthenticated clients.
+- **Pairing.** One-time 8-character codes expire after 10 minutes and burn after 5 wrong attempts. Both sides prove they know the code before a key is issued.
+- **Consent.** Agents use only tabs they opened or tabs you shared. Each new site (origin) needs your approval: allow until restart, always allow, or deny. Redirects to a new origin ask again. You can block sites outright.
+- **Page access.** The tools work on HTTP and HTTPS pages. They provide no shell, JavaScript console, cookie API or file access. Text input tools reject password fields and recognized payment and one-time code fields.
+- **Visible and revocable.** Agent tabs carry an "AI" badge and an on-page indicator. You can pause all agents from the toolbar, revoke pairing in settings, or run `trap-in-chrome-mcp revoke --all`.
+
+**Privacy.** The bridge runs locally and sends no telemetry. Your MCP client receives tool results and may forward them to a model provider. Screenshots can include anything visible in the tab, including sensitive information. Review the [security model](docs/security.md) before sharing a signed-in page.
+
+## Limitations
+
+- Input is synthetic (DOM events), so pages see `isTrusted: false`. Most sites work, but a few ignore synthetic events, and CSS `:hover` styles do not react.
+- Page tools cannot inspect the DOM of cross-origin iframes. Same-origin iframes and open or closed shadow DOM are supported.
+- Screenshots capture the visible viewport and bring the agent's tab to the front of its window.
+- Native `alert`/`confirm` dialogs, file uploads, downloads and browser UI are out of scope; handle these yourself.
+- Firefox needs a signed build for permanent installs. The release archive can be loaded temporarily or submitted to addons.mozilla.org.
+- The extension is not yet in the Chrome Web Store or addons.mozilla.org.
+
+## Development
+
+```sh
+npm test            # unit and integration tests (no dependencies to install)
+npm run build       # builds dist/chromium and dist/firefox
+npm run smoke       # end-to-end test in a throwaway Chrome profile
+npm run smoke -- --browser firefox   # or opera
+npm run release     # builds the release archives and SHA256SUMS.txt in dist/release
+```
+
+Load `dist/chromium` or `dist/firefox` as an unpacked extension. Run the server from the repository with `node server/bin/trap-in-chrome-mcp.js`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Documentation
+
+- [Setup guide](docs/setup.md): browsers, MCP clients, pairing, several browsers, troubleshooting
+- [Tool reference](docs/tools.md)
+- [Security model](docs/security.md)
+- [Architecture and bridge protocol](docs/architecture.md)
+- [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md)
+
+## License
+
+[MIT](LICENSE)
+
+Trap in Chrome is an independent project. It is not affiliated with Google, Opera, Mozilla or Anthropic. Chrome is a trademark of Google LLC.

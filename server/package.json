@@ -1,0 +1,33 @@
+{
+  "name": "trap-in-chrome-mcp",
+  "version": "0.1.0",
+  "description": "Local MCP server that lets AI apps use your browser through the Trap in Chrome extension.",
+  "type": "module",
+  "bin": {
+    "trap-in-chrome-mcp": "bin/trap-in-chrome-mcp.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "browser",
+    "automation",
+    "chrome",
+    "firefox"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TrapstarKS/trap-in-chrome.git",
+    "directory": "server"
+  },
+  "homepage": "https://github.com/TrapstarKS/trap-in-chrome#readme",
+  "license": "MIT"
+}
