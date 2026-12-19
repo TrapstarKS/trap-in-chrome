@@ -13,6 +13,15 @@ const STATUS = {
   error: { tone: 'bad', chip: 'Problem' },
 };
 
+const NOTICES = {
+  'upgrade-full': () =>
+    'Trap in Chrome 0.2 gives paired AI apps every website and every regular tab by default, with no prompts. Sites you block stay off limits.',
+  'upgrade-kept': (access) =>
+    `Trap in Chrome 0.2 kept your saved settings: agents use only their own tabs and tabs you share${
+      access?.siteMode === 'ask' ? ', and ask before each new site' : ''
+    }. Full access is now the default for new installs.`,
+};
+
 async function currentTabId() {
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   return tab?.id ?? null;
@@ -37,7 +46,9 @@ function render(s) {
     if (s.status === 'connected') {
       title.textContent = s.sessions.length ? 'Connected' : 'Connected, no agents yet';
       detail.textContent = s.sessions.length
-        ? 'These AI sessions can use the tabs they open and tabs you share.'
+        ? s.access.tabScope === 'all'
+          ? 'These AI apps can use your tabs. Their own tabs are grouped under their name.'
+          : 'These AI apps can use the tabs they open and tabs you share.'
         : 'Ask your AI app to use the browser.';
     } else if (s.status === 'connecting' || s.status === 'starting') {
       title.textContent = 'Connecting…';
@@ -53,11 +64,19 @@ function render(s) {
     list.replaceChildren(
       ...s.sessions.map((session) => {
         const li = document.createElement('li');
+        const who = document.createElement('span');
+        who.className = 'who';
         const name = document.createElement('span');
         name.textContent = session.label;
+        who.append(name);
+        if (session.activity) {
+          const now = document.createElement('small');
+          now.textContent = session.activity.text;
+          who.append(now);
+        }
         const count = document.createElement('span');
-        count.textContent = session.tabs === 1 ? '1 tab' : `${session.tabs} tabs`;
-        li.append(name, count);
+        count.textContent = session.tabs === 1 ? '1 own tab' : `${session.tabs} own tabs`;
+        li.append(who, count);
         return li;
       }),
     );
@@ -70,14 +89,45 @@ function render(s) {
     el('pending-text').textContent = `${p.sessionLabel} is waiting for your answer about ${p.display}. Check the request window.`;
   }
 
-  renderTab(s.tab, s.paired);
+  renderNotice(s);
+  renderAccess(s);
+  renderTab(s.tab, s.paired, s.access);
 
   const pause = el('pause');
   pause.setAttribute('aria-checked', String(!s.paused));
   el('pause-detail').textContent = s.paused ? 'Paused. Agents cannot act until you turn this back on.' : 'On. Turn off to stop all agents at once.';
 }
 
-function renderTab(tab, paired) {
+function renderNotice(s) {
+  const text = s.paired && NOTICES[s.notice] ? NOTICES[s.notice](s.access) : null;
+  el('notice').hidden = !text;
+  if (text) el('notice-text').textContent = text;
+}
+
+function renderAccess(s) {
+  const section = el('access');
+  section.hidden = !s.paired;
+  if (!s.paired) return;
+  const { siteMode, tabScope, blocked } = s.access;
+  const full = siteMode === 'all' && tabScope === 'all';
+  section.dataset.mode = full ? 'full' : 'restricted';
+  const blockedText = blocked ? ` ${blocked === 1 ? '1 blocked site is' : `${blocked} blocked sites are`} off limits.` : '';
+  if (full) {
+    el('access-title').textContent = 'Full access';
+    el('access-detail').textContent = `AI apps can use every website and every regular tab, without asking.${blockedText}`;
+  } else {
+    el('access-title').textContent = 'Restricted access';
+    const tabs = tabScope === 'all' ? 'Every regular tab' : 'Only tabs agents open and tabs you share';
+    const sites = siteMode === 'all' ? 'every website' : 'you approve each new site';
+    el('access-detail').textContent = `${tabs}; ${sites}.${blockedText}`;
+  }
+  el('access-risk').textContent =
+    tabScope === 'all' || siteMode === 'all'
+      ? 'This includes pages where you are signed in, such as email or banking. Block sensitive sites, or restrict access in Settings.'
+      : '';
+}
+
+function renderTab(tab, paired, access) {
   const section = el('tab');
   if (!tab || !tab.web || !paired) {
     section.hidden = true;
@@ -88,6 +138,8 @@ function renderTab(tab, paired) {
   section.querySelector('.site-icon').textContent = (tab.display || '?').replace(/^https?:\/\//, '')[0] || '?';
   const owner = el('tab-owner');
   const share = el('share');
+  const allTabs = access.tabScope === 'all';
+  share.hidden = false;
   if (tab.owner) {
     owner.textContent = `Opened by ${tab.owner}`;
     share.textContent = 'Take this tab back from the agent';
@@ -96,13 +148,24 @@ function renderTab(tab, paired) {
     owner.textContent = 'Shared with your AI agents';
     share.textContent = 'Stop sharing this tab';
     share.dataset.action = 'unshare';
+  } else if (tab.private) {
+    owner.textContent = 'Private window: agents cannot use it';
+    share.hidden = true;
+  } else if (allTabs && tab.regular) {
+    owner.textContent = 'Your tab · agents may use it';
+    share.hidden = true;
   } else {
     owner.textContent = 'Not shared with agents';
     share.textContent = 'Share this tab with agents';
     share.dataset.action = 'share';
   }
   share.disabled = tab.site === 'blocked' || tab.site === 'builtin-blocked';
+  const working = el('working');
+  working.hidden = !tab.activity;
+  if (tab.activity) el('working-text').textContent = `${tab.activity.client} is working here · ${tab.activity.text}`;
   const select = el('site-access');
+  const askOption = select.querySelector('option[value="ask"]');
+  askOption.textContent = access.siteMode === 'all' ? 'Allowed (all websites)' : 'Ask first';
   const sessionOption = select.querySelector('option[value="session"]');
   sessionOption.hidden = tab.site !== 'session';
   if (tab.site === 'builtin-blocked') {
@@ -195,6 +258,22 @@ el('open-settings').addEventListener('click', (event) => {
   event.preventDefault();
   ext.runtime.openOptionsPage();
   window.close();
+});
+
+function openAccessSettings(event) {
+  event?.preventDefault();
+  ext.tabs.create({ url: ext.runtime.getURL('ui/options.html#access') });
+  window.close();
+}
+
+el('access-change').addEventListener('click', openAccessSettings);
+el('notice-settings').addEventListener('click', async (event) => {
+  await send('notice_dismiss').catch(() => {});
+  openAccessSettings(event);
+});
+el('notice-dismiss').addEventListener('click', async () => {
+  await send('notice_dismiss').catch(() => {});
+  refresh();
 });
 
 tabId = await currentTabId();

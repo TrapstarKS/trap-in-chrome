@@ -141,6 +141,107 @@ export function siteDecision(url, settings, grants = []) {
   return 'ask';
 }
 
+// ---------------------------------------------------------------------------
+// Access settings.
+
+/** Version of the stored settings shape. 1 = release 0.1.x, 2 = adds tabScope. */
+export const SETTINGS_VERSION = 2;
+
+/**
+ * Defaults for a new install. After pairing, agents may use every ordinary http(s) site
+ * (siteMode 'all') in every regular tab (tabScope 'all'). Blocked sites always win.
+ */
+export const DEFAULT_ACCESS = Object.freeze({ siteMode: 'all', tabScope: 'all' });
+
+/**
+ * Brings stored settings to the current shape without widening access the user saved.
+ * Release 0.1 always wrote siteMode when any setting was saved, so a stored 0.1 settings
+ * object is treated as an explicit choice: its site mode is kept and tab access stays
+ * limited to agent and shared tabs, as it was in 0.1. Installs that never saved settings
+ * get the new defaults.
+ * Returns { settings, migrated } where `migrated` is true when the stored shape changed.
+ */
+export function migrateSettings(stored, defaults) {
+  if (!stored || typeof stored !== 'object') return { settings: { ...defaults }, migrated: false };
+  if (Number(stored.settingsVersion) >= SETTINGS_VERSION) return { settings: { ...defaults, ...stored }, migrated: false };
+  const keptRestricted = 'siteMode' in stored;
+  const settings = {
+    ...defaults,
+    ...stored,
+    siteMode: keptRestricted ? (stored.siteMode === 'all' ? 'all' : 'ask') : defaults.siteMode,
+    tabScope: keptRestricted ? 'agent' : defaults.tabScope,
+    settingsVersion: SETTINGS_VERSION,
+  };
+  return { settings, migrated: true, keptRestricted };
+}
+
+/** True when settings give agents every site and every regular tab. */
+export function isFullAccess(settings) {
+  return settings?.siteMode === 'all' && settings?.tabScope === 'all';
+}
+
+/**
+ * Can an agent use a tab it did not open, under tabScope 'all'? Only tabs in normal
+ * browser windows that are not private (incognito). Popup, app and devtools windows are out.
+ * `win` is the tab's window ({ type, incognito }), or null if unknown.
+ */
+export function isRegularTab(tab, win) {
+  if (!tab || tab.incognito) return false;
+  if (!win || win.incognito) return false;
+  return (win.type ?? 'normal') === 'normal';
+}
+
+/** Short, human-readable description of what a tool is doing, for the page indicator. */
+export function activityText(tool, args = {}) {
+  const host = (u) => {
+    try {
+      return displayOrigin(new URL(u).origin);
+    } catch {
+      return String(u ?? '').slice(0, 60);
+    }
+  };
+  const q = (s, max = 40) => {
+    const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+    return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  };
+  switch (tool) {
+    case 'tab_open':
+      return args.url ? `Opening ${host(args.url)}` : 'Opening a tab';
+    case 'navigate':
+      if (args.action === 'back') return 'Going back';
+      if (args.action === 'forward') return 'Going forward';
+      if (args.action === 'reload') return 'Reloading the page';
+      return `Loading ${host(args.url)}`;
+    case 'tab_select':
+      return 'Switching to this tab';
+    case 'read_page':
+      return 'Reading the page';
+    case 'find':
+      return args.query ? `Looking for “${q(args.query)}”` : 'Looking for elements';
+    case 'get_text':
+      return 'Reading the text';
+    case 'click':
+      return 'Clicking';
+    case 'hover':
+      return 'Pointing';
+    case 'type_text':
+      return 'Typing';
+    case 'fill_form':
+      return Array.isArray(args.fields) && args.fields.length > 1 ? `Filling ${args.fields.length} fields` : 'Filling a field';
+    case 'press_key':
+      return `Pressing ${q(args.keys, 24)}`;
+    case 'scroll':
+      return args.direction ? `Scrolling ${args.direction}` : 'Scrolling';
+    case 'wait_for':
+      if (args.text) return `Waiting for “${q(args.text)}”`;
+      return 'Waiting for the page';
+    case 'screenshot':
+      return 'Taking a screenshot';
+    default:
+      return 'Working';
+  }
+}
+
 /** Human-friendly origin: drops the default scheme and shows punycode hosts as Unicode-safe text. */
 export function displayOrigin(origin) {
   try {

@@ -47,3 +47,31 @@ export async function runInPage(tab, cmd, args = {}, timeoutMs = 15_000) {
     throw friendly(err, tabId);
   }
 }
+
+/** Serialized into the page: removes the indicator if the page agent is present. */
+function hideEntry(paused) {
+  const agent = globalThis.__trapInChrome;
+  if (agent) agent.run('indicator', { state: 'hidden', paused: Boolean(paused) });
+  return true;
+}
+
+/** Shows or updates the activity indicator in a tab the agent may use (injects the page agent). */
+export function showIndicator(tab, update) {
+  return runInPage(tab, 'indicator', update, 5_000);
+}
+
+/**
+ * Hides the indicator in a tab, only while the tab still shows `origin` (where it was shown).
+ * Never injects the page agent.
+ */
+export async function hideIndicator(tabId, origin, { paused = false } = {}) {
+  if (!origin) return;
+  const tab = await ext.tabs.get(tabId).catch(() => null);
+  if (!tab?.url) return;
+  try {
+    if (new URL(tab.url).origin !== origin) return;
+  } catch {
+    return;
+  }
+  await withTimeout(ext.scripting.executeScript({ target: { tabId }, func: hideEntry, args: [paused] }), 5_000, 'timeout').catch(() => {});
+}

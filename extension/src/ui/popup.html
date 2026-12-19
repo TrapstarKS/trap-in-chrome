@@ -35,6 +35,14 @@
         <p class="error" id="pair-error" role="alert"></p>
       </section>
 
+      <section id="notice" class="card notice stack" hidden>
+        <p id="notice-text"></p>
+        <div class="row-actions">
+          <button id="notice-settings" class="btn secondary small" type="button">Review access</button>
+          <button id="notice-dismiss" class="btn ghost small" type="button">Got it</button>
+        </div>
+      </section>
+
       <section id="conn" class="card stack" hidden>
         <div class="row">
           <div>
@@ -50,6 +58,20 @@
         <p id="pending-text"></p>
       </section>
 
+      <section id="access" class="card stack access" hidden>
+        <div class="row">
+          <div class="access-head">
+            <span class="access-icon" aria-hidden="true"></span>
+            <div>
+              <h2 id="access-title"></h2>
+              <p class="muted small" id="access-detail"></p>
+            </div>
+          </div>
+          <a href="#" id="access-change" class="small">Change</a>
+        </div>
+        <p class="risk small" id="access-risk"></p>
+      </section>
+
       <section id="tab" class="card stack" hidden>
         <div class="site">
           <div class="site-icon" aria-hidden="true"></div>
@@ -57,6 +79,10 @@
             <div class="site-name" id="site-name"></div>
             <div class="muted small" id="tab-owner"></div>
           </div>
+        </div>
+        <div class="working" id="working" hidden>
+          <span class="pulse" aria-hidden="true"></span>
+          <span id="working-text"></span>
         </div>
         <label class="field">
           <span>Site access</span>

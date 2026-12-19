@@ -88,10 +88,102 @@ body {
   font-size: 13px;
 }
 
-.sessions li span:last-child {
+.sessions li > span:last-child {
   font-weight: 500;
   color: var(--muted);
   font-size: 12px;
+  flex: 0 0 auto;
+}
+
+.sessions .who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sessions .who small {
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.access-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.access-icon {
+  width: 10px;
+  height: 10px;
+  margin-top: 4px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--gradient);
+  box-shadow: 0 0 0 3px rgba(232, 71, 106, 0.16);
+}
+
+.access[data-mode="restricted"] .access-icon {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(23, 160, 107, 0.16);
+}
+
+.risk {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(201, 129, 0, 0.09);
+  border: 1px solid rgba(201, 129, 0, 0.28);
+  color: var(--text);
+}
+
+.risk:empty {
+  display: none;
+}
+
+.working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  background: rgba(232, 71, 106, 0.08);
+  border: 1px solid rgba(232, 71, 106, 0.3);
+}
+
+.working[hidden] {
+  display: none;
+}
+
+.pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gradient);
+  flex: 0 0 auto;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse {
+    animation: none;
+  }
 }
 
 .notice {
@@ -153,4 +245,14 @@ body {
 
 .spacer {
   flex: 1;
+}
+
+.access .row {
+  align-items: flex-start;
+}
+
+#access-change {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  margin-top: 1px;
 }

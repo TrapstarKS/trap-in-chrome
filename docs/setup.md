@@ -5,6 +5,8 @@
 - [Install the MCP server](#install-the-mcp-server)
 - [MCP clients](#mcp-clients)
 - [Pair a browser](#pair-a-browser)
+- [Access](#access)
+- [While an agent works](#while-an-agent-works)
 - [Several browsers or profiles](#several-browsers-or-profiles)
 - [Several AI apps at once](#several-ai-apps-at-once)
 - [Settings](#settings)
@@ -26,23 +28,23 @@ Check your files against `SHA256SUMS.txt` before installing:
 ```sh
 shasum -a 256 *.zip                       # macOS
 sha256sum *.zip                            # Linux
-Get-FileHash .\trap-in-chrome-mcp-0.1.0.zip  # Windows PowerShell
+Get-FileHash .\trap-in-chrome-mcp-0.2.0.zip  # Windows PowerShell
 ```
 
 ## Install the extension
 
 ### Chrome, Edge, Brave
 
-1. Unzip `trap-in-chrome-chromium-0.1.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
+1. Unzip `trap-in-chrome-chromium-0.2.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
 2. Open `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`).
 3. Turn on **Developer mode**, click **Load unpacked** and select the folder.
 4. Pin **Trap in Chrome** from the puzzle-piece menu.
 
-The browser asks for permission to "read and change all your data on all websites". The extension needs that permission to act on the sites you approve. The default settings ask before the agent can interact with a new origin.
+The browser asks for permission to "read and change all your data on all websites". The extension needs that permission to act in your tabs. After install, a welcome page explains the access a paired AI app gets and lets you switch to restricted access before you pair (see [Access](#access)).
 
 ### Opera GX
 
-1. Unzip `trap-in-chrome-chromium-0.1.0.zip` into a folder you will keep.
+1. Unzip `trap-in-chrome-chromium-0.2.0.zip` into a folder you will keep.
 2. Open `opera://extensions`, turn on **Developer mode** and click **Load unpacked**.
 3. Pin the extension from the extensions button in the sidebar or toolbar.
 
@@ -50,14 +52,14 @@ The browser asks for permission to "read and change all your data on all website
 
 Firefox only installs extensions permanently when Mozilla has signed them.
 
-- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.1.0.zip`. The add-on stays until Firefox restarts.
+- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.2.0.zip`. The add-on stays until Firefox restarts.
 - **Permanent install:** this release does not include a Mozilla-signed `.xpi`. Use the temporary installation above.
 
 The Firefox build uses Manifest V2 with a persistent background page. Firefox fully supports Manifest V2, and a persistent page keeps the local connection reliable.
 
 ## Install the MCP server
 
-Unzip `trap-in-chrome-mcp-0.1.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
+Unzip `trap-in-chrome-mcp-0.2.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -146,7 +148,36 @@ The default config directory is `~/Library/Application Support/trap-in-chrome` o
 2. Ask it to "check the browser status". The `browser_status` tool returns a code like `K7QM-3XPA`, valid for 10 minutes.
 3. Click the Trap in Chrome toolbar button, type the code and press **Pair**.
 
-The popup then shows **Connected** with the AI sessions that are using this browser. Pairing is stored in the browser profile and in the server's config directory, so you only do it once.
+The popup then shows **Connected** with the AI sessions that are using this browser and what each one is doing. Pairing is stored in the browser profile and in the server's config directory, so you only do it once.
+
+From now on the AI app can use your tabs with the access described next. Try "summarize the tab I have open": with the default access it reads the tab in front of you without any prompt.
+
+## Access
+
+Pairing gives the AI app access to this browser profile. Choose how much under **Settings → Access** (the popup's **Change** link opens it).
+
+| Setting | Default | Restricted option |
+| --- | --- | --- |
+| **Tabs** | **All regular tabs**: any tab in a normal window, including tabs you opened before pairing and tabs in other windows | **Only agent tabs and tabs I share**: agents use the tabs they open; share others one by one from the popup |
+| **Websites** | **All websites**: no prompts; any `http`/`https` site except blocked ones | **Ask before each new site**: a small window asks you each time an agent wants a new site |
+
+The default means an agent can read and act in pages where you are signed in. If you keep it, add sensitive sites (bank, mail, admin consoles) to the **Blocked** list. A blocked site always wins: agents cannot list, read or open it.
+
+In every mode, private windows, browser pages (settings, extension stores, `chrome://`, `about:`), `file://` pages and other agent sessions' tabs stay out of reach, and the text tools refuse password, payment and one-time code fields.
+
+**How agents use your tabs.** When an agent reads without naming a tab and has no current tab, it uses the tab in front of your window and tells you so. To click or type, it first selects a tab (`tab_select`) or opens its own. It closes only tabs it opened; your tabs stay open unless you ask it to close a specific one.
+
+**Upgrading from 0.1.** If you never saved settings in 0.1, the update switches you to full access and the popup tells you so once. If you saved settings (for example an "always allow" or a blocked site), they are kept and tabs stay restricted to agent tabs and shared tabs. Click **Review access** in the popup to change it.
+
+## While an agent works
+
+The tab the agent is using shows a soft glow around the page edge and a small status pill at the bottom with the app's name (as your AI app reports it, for example "Claude Code" or "Codex") and the current action, such as "Loading example.com", "Clicking “Save”" or "Taking a screenshot". The toolbar button shows "AI" on that tab.
+
+- **Stop** in the pill pauses every agent in this browser, in every tab. The pill then says the agents are paused. Turn **Agent control** back on in the popup to resume.
+- The indicator does not block the page: clicks pass through everywhere except on the pill itself.
+- It is hidden while the agent takes a screenshot, so captures stay clean.
+- It switches to "Waiting for the next step" between actions and disappears after 20 seconds without activity, when the session ends or when you pause.
+- If your system asks for reduced motion, the glow and spinner stay still.
 
 Alternative from a terminal:
 
@@ -160,7 +191,7 @@ Pair each browser or profile once; each gets its own key. When more than one is 
 
 ## Several AI apps at once
 
-Each AI app starts its own server process. The first one owns the port (the hub); the others join it. All of them can use the same browsers at the same time. Each session gets its own tab group named after the app, and sessions cannot touch each other's tabs. When the hub process exits, another one takes over within about a second and the browsers reconnect automatically.
+Each AI app starts its own server process. The first one owns the port (the hub); the others join it. All of them can use the same browsers at the same time. Each session's own tabs go into a tab group named after the app, and sessions cannot touch each other's tabs. With full access, two sessions may both use one of your regular tabs; the pill shows which app acted last. When the hub process exits, another one takes over within about a second and the browsers reconnect automatically.
 
 ## Settings
 
@@ -169,13 +200,15 @@ Open the toolbar popup and click **Settings**:
 - **Name** of this browser, shown to agents.
 - **Server port**, if you changed `TRAP_IN_CHROME_PORT`.
 - **Agent tabs**: open them in the current window (grouped) or in a separate window.
-- **Site access**: ask before each new site (recommended) or allow all websites. Manage the always-allowed and blocked lists, and clear approvals that last until restart.
+- **Access**: all regular tabs (default) or only agent tabs and tabs you share; all websites (default) or ask before each new site. Manage the always-allowed and blocked lists, and clear approvals that last until restart.
 - **Forget pairing** removes the browser's key and asks the server to revoke it if connected.
 
 The popup also lets you:
 
-- share the current tab with agents, or take an agent's tab back;
-- set access for the current site;
+- see the current access and change it;
+- see each connected AI app and what it is doing;
+- share the current tab with agents (restricted access), or take an agent's tab back;
+- set access for the current site, including blocking it;
 - pause all agents at once.
 
 ## Command line
@@ -203,14 +236,18 @@ trap-in-chrome-mcp config     Print paths and a ready-to-paste MCP config
 
 **"That pairing code is wrong or expired."** Codes last 10 minutes and burn after 5 wrong attempts. Ask your AI app for the status again to get a fresh code.
 
-**The agent says the site was denied.** You (or the 60-second timeout) declined the request. Change the site in the popup's **Site access** menu, then ask the agent to retry.
+**The agent says the site was denied.** With "Ask before each new site", you (or the 60-second timeout) declined the request. Change the site in the popup's **Site access** menu, then ask the agent to retry.
 
-**The agent says a tab is "not available".** Agents only see tabs they opened and tabs you shared. Use **Share this tab with agents** in the popup.
+**The agent says a tab is "not available".** The reason follows in the message. A blocked site, a private window, a browser page or another session's tab is never available. With restricted access, agents only see tabs they opened and tabs you shared: use **Share this tab with agents** in the popup, or switch to all regular tabs in **Settings → Access**.
+
+**The agent read the wrong tab.** Without a `tabId`, reads use the agent's current tab, or the tab in front of your most recently focused window. Bring the tab to the front, or tell the agent which tab to use.
 
 **A click does nothing on a particular site.** Some sites ignore synthetic events. Ask the agent to try a different element, `press_key` with `Enter`, or coordinates from a screenshot.
 
 **"Tab did not respond… a page dialog may be blocking it."** Close the `alert`, `confirm` or print dialog in the browser.
 
-**Nothing happens after clicking Stop on a page.** Stop pauses all agents. Turn **Agent control** back on in the popup to resume.
+**Nothing happens after clicking Stop on a page.** Stop pauses all agents, in every tab. Turn **Agent control** back on in the popup to resume.
+
+**The glow stays on a page.** It clears after 20 seconds without activity. Pausing clears it at once.
 
 **Node.js errors at start-up.** Run `node --version`. Trap in Chrome needs Node.js 22 or newer.

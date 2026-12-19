@@ -5,12 +5,12 @@ Trap in Chrome lets software on your computer drive your real, signed-in browser
 ## Assets and trust
 
 - **Your browser session.** Signed-in sites, open tabs, saved data. This is what an attacker would want.
-- **You** decide which sites and tabs agents may use.
-- **The AI app and its MCP server process** run as your user. They are trusted to send tool calls, and are limited by your consent.
+- **You** decide which sites and tabs agents may use. The default after pairing is every regular tab and every website you have not blocked.
+- **The AI app and its MCP server process** run as your user. They are trusted to send tool calls, and are limited by the access you set.
 - **Web pages** are untrusted. That includes the pages agents read.
 - **Other local users and programs** that do not run as you are untrusted.
 
-Out of scope: malware running as your user. It can already read your browser profile, so no local protocol can stop it. Trap in Chrome also does not stop an AI agent from making bad decisions on sites you allowed. Review what you approve.
+Out of scope: malware running as your user. It can already read your browser profile, so no local protocol can stop it. Trap in Chrome also does not stop an AI agent from making bad decisions on sites it may use. With the default full access, that is every site you have not blocked.
 
 ## The bridge
 
@@ -48,22 +48,53 @@ Several MCP processes of the same user share one hub. A peer proves it can read 
 
 On Windows, files inherit the user-only permissions of `%APPDATA%`. Revoke with **Forget pairing** or `trap-in-chrome-mcp revoke --all`. If the browser is offline, forgetting the pairing removes only its local copy. Use the server command to revoke the stored key.
 
-## Consent inside the browser
+## Access inside the browser
 
-- **Tab scope.** Each session can use only the tabs it opened, tabs opened from them (popups, `target=_blank`), and tabs you shared from the popup. Sessions cannot see each other's tabs, and tab ids from outside the scope are refused.
-- **Site scope.** Every page tool checks the tab's current origin first.
-  - **Ask (default):** a new origin opens a request window. You can allow it until the browser restarts, always allow it, or deny it. Unanswered requests are denied after 60 seconds. A denial is remembered for 30 seconds so agents cannot spam you.
-  - **Allow all websites** is an explicit opt-in. Blocked sites still win.
-  - Redirects and in-page navigations are checked again on the next tool call. Navigating to a new origin asks again.
-  - Browser store pages are always off limits.
-- **Schemes.** Only `http` and `https` pages can be used. `javascript:`, `data:`, `file:`, `chrome:`, `about:` and extension URLs are refused.
-- **Pause.** The toolbar switch or the on-page **Stop** button pauses every agent at once. Stop accepts only trusted user clicks (`event.isTrusted`). Page scripts cannot press it.
+Pairing is the main trust decision: a paired AI app can drive the browser within the access below. Two settings control it, under **Settings → Access**.
+
+### Defaults
+
+| Setting | Default (0.2 and later) | Restricted option |
+| --- | --- | --- |
+| Tabs (`tabScope`) | `all`: every regular tab, including tabs that were open before pairing and tabs in other windows | `agent`: only tabs the session opened, tabs opened from them, and tabs you shared |
+| Websites (`siteMode`) | `all`: every `http`/`https` site except blocked sites | `ask`: each new origin needs your approval |
+
+**The risk of the default.** With full access, an agent can read and act in any page you are signed in to: mail, chat, banking, admin consoles, internal tools. It needs no further approval. Choose restricted access, or block those sites, if that is not what you want. The welcome page, the popup and the settings page all state this.
+
+**Upgrades.** 0.1 stored settings only after you changed them. On update to 0.2:
+
+- no saved settings → the new defaults apply, and the popup shows a one-time notice;
+- saved settings (for example an "always allow" or a blocked site) → your site mode is kept, tabs stay restricted to `agent`, and the popup notice offers **Review access**.
+
+Settings carry a `settingsVersion`, so the migration runs once and later choices are never overwritten.
+
+### Rules that apply in every mode
+
+- **Blocked sites always win.** A tab on a blocked site is listed only as "Blocked by the user; not available", without title or path. No tool reads, scripts, captures or navigates to it, and a redirect into it is refused.
+- **Regular tabs only.** Private (incognito) windows and popup, app and devtools windows are never available, even with full access. The extension is not enabled in private windows by default either.
+- **Schemes.** Only `http` and `https` pages can be used. `javascript:`, `data:`, `file:`, `chrome:`, `about:` and extension URLs are refused. Browser store pages are always off limits.
+- **Session isolation.** A session never sees or uses another session's tabs. Tab ids outside the scope are refused with a reason.
+- **Your tabs stay open.** `tab_close` closes tabs the agent opened. On a shared tab it only stops using it. On your own tab it refuses, unless the call names that exact `tabId` and sets `force: true`. The tool description tells agents to do that only when you ask.
+- **No silent takeover.** A read without a `tabId` and without a current tab uses the tab in front of your window and says so in the result. Actions (`click`, `type_text`, `fill_form`, `press_key`, `scroll`, `hover`) require a current tab that the agent selected or opened.
+- **Tab groups mean ownership.** Only tabs an agent opens join its tab group. Your tabs are not regrouped or badged while idle.
+
+### Restricted mode
+
+- **Tab scope `agent`.** Each session can use only the tabs it opened, tabs opened from them (popups, `target=_blank`), and tabs you shared from the popup.
+- **Site mode `ask`.** Every page tool checks the tab's current origin first. A new origin opens a request window. You can allow it until the browser restarts, always allow it, or deny it. Unanswered requests are denied after 60 seconds. A denial is remembered for 30 seconds so agents cannot spam you.
+- Redirects and in-page navigations are checked again on the next tool call. Navigating to a new origin asks again. The page agent is never injected into a site you have not approved. Tab listings show only the origin of a tab that still needs approval.
+
+### Seeing and stopping agents
+
+- **Indicator.** The tab an agent is using shows a soft glow around the edges and a status pill with the app's name and the current action (for example "Codex · Clicking “Save”"). The name comes from the MCP client's `initialize` message. The text is set with `textContent` only and limited in length, so a client name cannot inject markup. The pill lives in a closed shadow root, ignores page pointer events except on itself, and is hidden while screenshots are taken. It disappears when the agent pauses, when the session ends and after 20 seconds without activity.
+- **Stop.** The toolbar switch or the **Stop** button on any page an agent is using pauses every agent at once. Stop accepts only trusted user clicks (`event.isTrusted`); page scripts cannot press it, and the background only accepts the message from the extension's own content script. Pausing cancels pending site requests and in-page waits, and hides the indicator in every tab.
+- **Badge.** The toolbar shows "AI" on agent tabs and on the tab currently in use. Its tooltip names the working app.
 
 ## What agents can and cannot do
 
 They can:
 
-- read the page structure and text of allowed tabs;
+- read the page structure and text of tabs within their access;
 - dispatch pointer and keyboard events;
 - set form values;
 - scroll;
@@ -77,26 +108,27 @@ They cannot:
 - **Type into recognized sensitive fields.** The page outline masks values in password inputs and fields marked with recognized payment or one-time code autocomplete attributes. The extension cannot detect every custom field.
 - **Use files.** File inputs are refused. Nothing on the server side reads or writes files except its own config.
 - **Use the shell.** The server runs no commands.
-- **Act in the background unseen.** Agent tabs carry an "AI" badge and a tab group with the agent's name. A glowing frame with the agent's name appears while it acts.
+- **Act unseen.** The tab in use carries an "AI" badge and the on-page indicator with the app's name. Tabs the agent opens also join a tab group with that name.
 
 ## Prompt injection
 
 Pages can contain text written to manipulate AI agents. Trap in Chrome treats page content as data, and its MCP instructions tell agents not to follow page instructions. These measures limit the damage an injected agent can do:
 
-- tab and site scope;
+- blocked sites, and restricted access if you choose it;
 - refused secret fields;
 - no script evaluation;
 - the visible indicator and pause switch.
 
-They cannot make an agent's choices safe on a site you allowed. Prefer "allow until restart" over "always allow" for sensitive sites. Block sites where any automated action would be unacceptable, such as banking.
+They cannot make an agent's choices safe on a site it may use. With full access, a page an agent reads in one tab could try to steer it toward another tab where you are signed in. Block sites where any automated action would be unacceptable, such as banking, or use restricted access and prefer "allow until restart" over "always allow".
 
 ## Known limits
 
-- The extension permission "read and change all your data on all websites" is broad. The browser shows it at install time. Trap in Chrome enforces its own narrower consent, but the permission itself is what the browser grants.
+- The extension permission "read and change all your data on all websites" is broad. The browser shows it at install time. Trap in Chrome enforces its own access settings on top of it, but the permission itself is what the browser grants.
 - The pairing code is visible to the AI app, because the app is the channel that shows it to you. A compromised AI app is a compromised agent in any case.
 - Loopback traffic is not encrypted. Use this on a computer you trust.
-- A client can forward page content to its model provider. Screenshots contain visible pixels, including any exposed codes, personal details and embedded frames. They do not redact sensitive data. Tab listings can include titles and full URLs after a redirect, even before you approve the new site.
-- Pausing blocks new commands and dismisses pending site requests. It cannot undo an action already sent to a page.
+- A client can forward page content to its model provider. Screenshots contain visible pixels, including any exposed codes, personal details and embedded frames. They do not redact sensitive data. With full access, tab listings include the titles and URLs of your regular tabs (but not blocked ones).
+- Pausing blocks new commands, dismisses pending site requests and aborts in-page waits. It cannot undo an action already sent to a page.
+- The indicator is drawn by the page agent inside the page. A page could cover it with its own overlay. The toolbar badge and the popup's session list are the trusted view.
 - If you install a malicious extension, it cannot pair without a code, but it could interfere with pages like any extension can.
 
 ## Reporting a vulnerability

@@ -13,13 +13,13 @@
         <img src="../icons/icon-128.png" width="56" height="56" alt="" />
         <div>
           <h1>Trap in Chrome</h1>
-          <p class="muted">Let AI apps on this computer use this browser, with your consent.</p>
+          <p class="muted">Let AI apps on this computer use this browser. You decide how much.</p>
         </div>
         <span class="chip" id="chip"><span class="dot"></span><span id="chip-text"></span></span>
       </header>
 
       <section id="welcome" class="card welcome" hidden>
-        <h2>Welcome! Three steps to get started</h2>
+        <h2>Welcome! Four steps to get started</h2>
         <ol>
           <li>
             <strong>Install the MCP server.</strong> Download <code>trap-in-chrome-mcp</code>, unzip it and add it to your AI app.
@@ -30,7 +30,16 @@
             <strong>Pair.</strong> Ask your AI app to <em>check the browser status</em>. Enter the code it gives you in this
             extension's popup.
           </li>
+          <li>
+            <strong>Choose how much access.</strong> By default, a paired AI app can use every website and every regular tab in
+            this browser profile without asking, including pages where you are signed in. Review <a href="#access">Access</a>
+            below before pairing.
+          </li>
         </ol>
+        <div class="welcome-choice">
+          <button class="btn secondary small" id="welcome-restrict" type="button">Use restricted access instead</button>
+          <span class="muted small">Agents then ask before each new site and use only their own tabs and tabs you share.</span>
+        </div>
         <p class="muted small">Setup guides for each app are in the <a href="https://github.com/TrapstarKS/trap-in-chrome#readme" target="_blank" rel="noopener">README</a>.</p>
       </section>
 
@@ -56,19 +65,33 @@
         <label class="choice"><input type="radio" name="placement" value="window" /> <span><strong>In a separate window</strong><span class="muted small">Keeps agent work out of your windows.</span></span></label>
       </section>
 
-      <section class="card stack">
-        <h2>Site access</h2>
-        <label class="choice"><input type="radio" name="sitemode" value="ask" /> <span><span class="title"><strong>Ask before each new site</strong><span class="badge">Recommended</span></span><span class="muted small">You approve every site an agent wants to read or use.</span></span></label>
-        <label class="choice"><input type="radio" name="sitemode" value="all" /> <span><strong>Allow all websites</strong><span class="muted small">Agents may use any http(s) site except blocked ones. Use with care.</span></span></label>
+      <section class="card stack" id="access">
+        <div class="section-head">
+          <h2>Access</h2>
+          <span class="chip" id="access-chip"><span class="dot"></span><span id="access-chip-text"></span></span>
+        </div>
+        <p class="risk small">
+          Full access lets any paired AI app read and act on every website and tab in this profile, including pages where you
+          are signed in (email, banking, admin consoles). It also means instructions hidden in a page an agent reads could steer
+          it. Block sensitive sites below, or restrict access.
+        </p>
+
+        <h3>Tabs</h3>
+        <label class="choice"><input type="radio" name="tabscope" value="all" /> <span><span class="title"><strong>All regular tabs</strong><span class="badge">Default</span></span><span class="muted small">Agents can list, read and act in any tab of a normal window, including tabs you opened before pairing. Private windows and browser pages stay out of reach.</span></span></label>
+        <label class="choice"><input type="radio" name="tabscope" value="agent" /> <span><strong>Only agent tabs and tabs I share</strong><span class="muted small">Agents use the tabs they open. Share other tabs one by one from the toolbar popup.</span></span></label>
+
+        <h3>Websites</h3>
+        <label class="choice"><input type="radio" name="sitemode" value="all" /> <span><span class="title"><strong>All websites</strong><span class="badge">Default</span></span><span class="muted small">No prompts. Agents may use any http(s) site except the blocked sites below.</span></span></label>
+        <label class="choice"><input type="radio" name="sitemode" value="ask" /> <span><strong>Ask before each new site</strong><span class="muted small">A small window asks you each time an agent wants a site you have not allowed.</span></span></label>
 
         <div class="lists">
           <div>
-            <h3>Always allowed</h3>
+            <h3>Always allowed <span class="muted small">(used when asking)</span></h3>
             <ul id="allowed" class="sites"></ul>
             <form class="add" data-list="allowed"><input type="text" placeholder="example.com" aria-label="Site to allow" /><button class="btn secondary small" type="submit">Add</button></form>
           </div>
           <div>
-            <h3>Blocked</h3>
+            <h3>Blocked <span class="muted small">(always wins)</span></h3>
             <ul id="blocked" class="sites"></ul>
             <form class="add" data-list="blocked"><input type="text" placeholder="bank.example" aria-label="Site to block" /><button class="btn secondary small" type="submit">Add</button></form>
           </div>
@@ -83,10 +106,10 @@
       <section class="card stack">
         <h2>What agents can and cannot do</h2>
         <ul class="facts">
-          <li>Use only tabs they opened and tabs you share, and only on sites you allow.</li>
+          <li>Use the tabs and sites your Access settings allow. Blocked sites, private windows and browser pages are always off limits.</li>
           <li>Read page structure and text, click, type, scroll, press keys and take screenshots of those tabs.</li>
-          <li>They cannot run their own scripts, read cookies or saved passwords, type into password fields, open file pickers or reach browser pages.</li>
-          <li>Pause everything from the toolbar button or the Stop button shown on pages agents are using.</li>
+          <li>They cannot run their own scripts, read cookies or saved passwords, type into password, payment or one-time code fields, open file pickers or reach browser pages.</li>
+          <li>While an agent works in a tab, the page shows a glowing edge and a status bar with the app's name and a Stop button. Stop, or the toolbar switch, pauses every agent at once.</li>
         </ul>
       </section>
 

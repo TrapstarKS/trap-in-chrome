@@ -1,16 +1,20 @@
 import { action, ext, hasTabGroups, VERSION } from './lib/ext.js';
 import { connectBridge } from './lib/bridge-client.js';
-import { detectBrowser, displayOrigin, isWebUrl, normalizeSitePattern, originOf } from './lib/policy.js';
+import { detectBrowser, displayOrigin, isFullAccess, isWebUrl, normalizeSitePattern, originOf } from './lib/policy.js';
+import { Activity } from './bg/activity.js';
 import { AgentState } from './bg/state.js';
 import { SiteAccess } from './bg/sites.js';
 import { createTools } from './bg/tools.js';
 import { groupTab } from './bg/tabs.js';
+import { hideIndicator, showIndicator } from './bg/page.js';
 import {
   DEFAULT_PORT,
   getInstallId,
+  getNotice,
   getPairing,
   getPaused,
   getSettings,
+  setNotice,
   setPairing,
   setPaused,
   updateSettings,
@@ -21,7 +25,8 @@ const KEEPALIVE_MS = 20_000;
 
 const state = new AgentState();
 const sites = new SiteAccess(state);
-const tools = createTools({ state, sites });
+const activity = new Activity({ state, sites, show: showIndicator, hide: hideIndicator, isPaused: () => paused });
+const tools = createTools({ state, sites, activity });
 
 const bridge = {
   conn: null,
@@ -42,6 +47,11 @@ const ready = (async () => {
   await state.load();
   paused = await getPaused();
   await getInstallId();
+  await getSettings(); // migrates settings saved by an earlier release
+  // A restarted worker forgets which user tabs showed activity: clear their badges.
+  for (const tab of await ext.tabs.query({}).catch(() => [])) {
+    if (!state.ownerOf(tab.id) && !state.shared.includes(tab.id)) state.badge(tab.id, false);
+  }
   refreshBadge();
 })();
 
@@ -52,10 +62,20 @@ ext.alarms.onAlarm.addListener((alarm) => {
 ext.runtime.onStartup?.addListener(() => ensureConnected());
 ext.runtime.onInstalled?.addListener((details) => {
   if (details.reason === 'install') ext.tabs.create({ url: ext.runtime.getURL('ui/options.html#welcome') }).catch(() => {});
+  if (details.reason === 'update' && /^0\.1\./.test(details.previousVersion ?? '')) {
+    // Tell the user once what the 0.2 access defaults mean for them.
+    ready.then(async () => {
+      if (await getNotice()) return;
+      await setNotice(isFullAccess(await getSettings()) ? 'upgrade-full' : 'upgrade-kept');
+    });
+  }
 });
 
 ext.tabs.onRemoved.addListener((tabId) => {
-  ready.then(() => state.removeTab(tabId));
+  ready.then(() => {
+    activity.forget(tabId);
+    state.removeTab(tabId);
+  });
 });
 
 ext.tabs.onCreated.addListener((tab) => {
@@ -118,6 +138,7 @@ function setStatus(status, message = '') {
 }
 
 function refreshBadge() {
+  const working = state.active.find((s) => activity.forSession(s.id));
   const titles = {
     connected: 'Trap in Chrome: connected',
     connecting: 'Trap in Chrome: connecting…',
@@ -127,7 +148,12 @@ function refreshBadge() {
     starting: 'Trap in Chrome',
   };
   try {
-    action.setTitle({ title: paused ? 'Trap in Chrome: paused' : titles[bridge.status] || 'Trap in Chrome' });
+    const title = paused
+      ? 'Trap in Chrome: paused'
+      : bridge.status === 'connected' && working
+        ? `Trap in Chrome: ${working.label} is working`
+        : titles[bridge.status] || 'Trap in Chrome';
+    action.setTitle({ title });
     action.setBadgeText({ text: paused ? 'OFF' : '' });
     action.setBadgeBackgroundColor({ color: paused ? '#6B6F7B' : '#E8476A' });
   } catch {
@@ -175,6 +201,7 @@ function attach(conn) {
       bridge.conn = null;
       clearInterval(bridge.keepalive);
       state.setActive([]);
+      activity.hideAll();
       if (code === 4001) return; // revoked; handled by the note
       setStatus('offline', 'The MCP server stopped. It restarts when your AI app needs it.');
       bridge.fastUntil = Date.now() + FAST_RETRY_WINDOW_MS;
@@ -247,6 +274,7 @@ async function forgetPairing() {
   bridge.conn = null;
   await setPairing(null);
   state.setActive([]);
+  activity.hideAll();
   setStatus('unpaired');
 }
 
@@ -258,13 +286,34 @@ async function handleRequest(method, params) {
     err.code = 'PAUSED';
     throw err;
   }
-  return tools.run(params.session, params.name, params.args);
+  try {
+    return await tools.run(params.session, params.name, params.args);
+  } finally {
+    refreshBadge();
+  }
+}
+
+/** Pauses or resumes every agent. Pausing clears indicators and pending site requests. */
+async function setPausedState(on, { exceptTab } = {}) {
+  paused = Boolean(on);
+  if (paused) {
+    sites.cancelPending();
+    activity.hideAll({ except: exceptTab, paused: true });
+  }
+  await setPaused(paused);
+  refreshBadge();
+  return paused;
 }
 
 function handleNote(name, data) {
-  if (name === 'sessions') state.setActive(data.list);
-  else if (name === 'session_closed') state.markClosed(data.id);
-  else if (name === 'revoked') {
+  if (name === 'sessions') {
+    state.setActive(data.list);
+    const live = new Set(state.active.map((s) => s.id));
+    for (const id of Object.keys(state.sessions)) if (!live.has(id)) activity.hideSession(id);
+  } else if (name === 'session_closed') {
+    state.markClosed(data.id);
+    activity.hideSession(data.id);
+  } else if (name === 'revoked') {
     setPairing(null);
     setStatus('unpaired', 'The pairing was revoked on the server. Pair again to reconnect.');
   }
@@ -279,6 +328,7 @@ async function tabSummary(tabId) {
   if (!tab) return null;
   const web = isWebUrl(tab.url);
   const owner = state.ownerOf(tab.id);
+  const win = await ext.windows.get(tab.windowId).catch(() => null);
   return {
     id: tab.id,
     title: tab.title,
@@ -289,6 +339,9 @@ async function tabSummary(tabId) {
     site: web ? await sites.status(tab.url) : 'unsupported',
     owner: owner ? owner.label : null,
     shared: state.shared.includes(tab.id),
+    private: Boolean(tab.incognito || win?.incognito),
+    regular: (win?.type ?? 'normal') === 'normal',
+    activity: activity.forTab(tab.id),
   };
 }
 
@@ -299,6 +352,7 @@ async function popupState(tabId) {
     id: s.id,
     label: s.label,
     tabs: state.sessions[s.id]?.tabIds.length ?? 0,
+    activity: activity.forSession(s.id),
   }));
   return {
     version: VERSION,
@@ -310,6 +364,8 @@ async function popupState(tabId) {
     port: settings.port,
     paused,
     sessions,
+    access: { siteMode: settings.siteMode, tabScope: settings.tabScope, blocked: settings.blockedSites.length },
+    notice: await getNotice(),
     tab: await tabSummary(tabId),
     pending: sites.pendingList(),
     tabGroups: hasTabGroups,
@@ -321,12 +377,11 @@ async function handleMessage(message, sender) {
   const type = message?.type;
   const fromExtensionPage = sender?.id === ext.runtime.id && (!sender.tab || sender.url?.startsWith(ext.runtime.getURL('')));
   if (type === 'user_stop') {
-    // The Stop button in a page indicator. Only trusted clicks send this.
-    if (!sender?.tab || !(state.ownerOf(sender.tab.id) || state.shared.includes(sender.tab.id))) return false;
-    paused = true;
-    sites.cancelPending();
-    await setPaused(true);
-    refreshBadge();
+    // The Stop button of a page indicator; it sends this only for trusted clicks. Only this
+    // extension's page agent can send it (no externally_connectable), so accept it from any
+    // tab: stopping is always safe.
+    if (!sender?.tab || sender.id !== ext.runtime.id) return false;
+    await setPausedState(true, { exceptTab: sender.tab.id });
     return true;
   }
   if (!fromExtensionPage) throw new Error('Not allowed.');
@@ -346,11 +401,10 @@ async function handleMessage(message, sender) {
       await forgetPairing();
       return true;
     case 'set_paused':
-      paused = Boolean(message.paused);
-      if (paused) sites.cancelPending();
-      await setPaused(paused);
-      refreshBadge();
-      return paused;
+      return setPausedState(message.paused);
+    case 'notice_dismiss':
+      await setNotice(null);
+      return true;
     case 'share_tab': {
       const tab = await ext.tabs.get(message.tabId);
       if (!isWebUrl(tab.url)) throw new Error('Only web pages can be shared.');
@@ -360,14 +414,18 @@ async function handleMessage(message, sender) {
       return tabSummary(tab.id);
     }
     case 'release_tab': {
+      const owner = state.ownerOf(message.tabId);
       state.removeTab(message.tabId);
       state.badge(message.tabId, false);
+      activity.hide(message.tabId);
+      if (owner && hasTabGroups) await ext.tabs.ungroup(message.tabId).catch(() => {});
       return tabSummary(message.tabId);
     }
     case 'set_site': {
       const origin = originOf(message.url);
       if (!origin) throw new Error('Only http(s) sites can be configured.');
       await sites.setSiteStatus(origin, message.status);
+      if (message.status === 'blocked') activity.hideAll();
       return tabSummary(message.tabId);
     }
     case 'settings_get':
@@ -375,6 +433,9 @@ async function handleMessage(message, sender) {
     case 'settings_set': {
       const before = await getSettings();
       const next = await updateSettings(message.settings ?? {});
+      if ((before.tabScope === 'all' && next.tabScope !== 'all') || (before.siteMode === 'all' && next.siteMode !== 'all')) {
+        activity.hideAll(); // access narrowed: indicators on tabs now out of scope go away
+      }
       if (next.port !== before.port && bridge.conn) {
         bridge.conn.close(1000, 'port changed');
         bridge.conn = null;
@@ -389,6 +450,7 @@ async function handleMessage(message, sender) {
       if (!pattern) throw new Error('Enter a site such as example.com or https://example.com.');
       const settings = await getSettings();
       const key = message.list === 'blocked' ? 'blockedSites' : 'allowedSites';
+      if (key === 'blockedSites') activity.hideAll();
       return updateSettings({ [key]: [...settings[key], pattern] });
     }
     case 'site_remove': {
@@ -399,8 +461,11 @@ async function handleMessage(message, sender) {
     case 'grants_clear':
       for (const origin of [...state.grants]) state.revokeGrant(origin);
       return true;
-    case 'prompt_get':
-      return sites.describe(message.id);
+    case 'prompt_get': {
+      const request = sites.describe(message.id);
+      if (request) request.tabScope = (await getSettings()).tabScope;
+      return request;
+    }
     case 'prompt_answer':
       return sites.answer(message.id, message.decision);
     default:

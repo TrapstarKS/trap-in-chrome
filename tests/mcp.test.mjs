@@ -67,6 +67,25 @@ test('argument validation', () => {
   assert.match(validateArgs(fill, { fields: [{ ref: 'e1', value: { x: 1 } }] }), /unsupported type/);
 });
 
+test('0.2 schemas: tab filter, intentional close and access guidance', async () => {
+  const { SERVER_INSTRUCTIONS } = await import('../server/src/tools.js');
+  const list = TOOL_DEFINITIONS.find((d) => d.name === 'tabs_list').inputSchema;
+  assert.equal(validateArgs(list, { query: 'docs' }), null);
+  assert.match(validateArgs(list, { query: 1 }), /must be a string/);
+  const close = TOOL_DEFINITIONS.find((d) => d.name === 'tab_close');
+  assert.equal(validateArgs(close.inputSchema, { tabId: 4, force: true }), null);
+  assert.match(validateArgs(close.inputSchema, { force: 'yes' }), /true or false/);
+  assert.match(close.description, /user asked/);
+  assert.equal(close.annotations.destructiveHint, true);
+  for (const name of ['read_page', 'get_text', 'find', 'screenshot', 'wait_for']) {
+    assert.match(TOOL_DEFINITIONS.find((d) => d.name === name).inputSchema.properties.tabId.description, /tab in front/);
+  }
+  assert.match(SERVER_INSTRUCTIONS, /every website and every regular tab/);
+  assert.match(SERVER_INSTRUCTIONS, /Do not close the user's own tabs/);
+  assert.match(SERVER_INSTRUCTIONS, /Stop/);
+  assert.doesNotMatch(SERVER_INSTRUCTIONS, /evaluate|cookie/i);
+});
+
 test('MCP stdio server: handshake, tools, pairing and routing to a browser', async () => {
   const port = await freePort();
   const server = startServer({ TRAP_IN_CHROME_HOME: tempDir(), TRAP_IN_CHROME_PORT: String(port) });

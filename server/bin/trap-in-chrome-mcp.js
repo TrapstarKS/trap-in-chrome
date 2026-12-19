@@ -9,6 +9,7 @@ import { createLogger } from '../src/log.js';
 import { configDir, resolvePort } from '../src/config.js';
 import { randomToken } from '../src/auth.js';
 import { PairingStore, publicPairing } from '../src/pairing-store.js';
+import { clientDisplayName } from '../src/client-name.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
@@ -35,18 +36,6 @@ Environment:
   TRAP_IN_CHROME_LOG    debug | info | error | silent (default info, written to stderr).
 `;
 
-function prettyClientName(info) {
-  const raw = info?.title || info?.name;
-  if (!raw || typeof raw !== 'string') return 'AI agent';
-  if (/[A-Z ]/.test(raw)) return raw.slice(0, 48);
-  return raw
-    .split(/[-_\s]+/)
-    .filter(Boolean)
-    .map((w) => w[0].toUpperCase() + w.slice(1))
-    .join(' ')
-    .slice(0, 48);
-}
-
 async function serve() {
   const log = createLogger();
   const session = { id: randomToken(9), label: 'AI agent' };
@@ -59,7 +48,8 @@ async function serve() {
     instructions: SERVER_INSTRUCTIONS,
     tools: createTools({ bridge, version: VERSION }),
     log,
-    onInitialize: (clientInfo) => bridge.setSessionLabel(prettyClientName(clientInfo)),
+    // The browser shows this name in tab groups, the page indicator and the popup.
+    onInitialize: (clientInfo) => bridge.setSessionLabel(clientDisplayName(clientInfo)),
   });
   const shutdown = async () => {
     await bridge.stop().catch(() => {});

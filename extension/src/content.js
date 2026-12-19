@@ -771,7 +771,18 @@
   // ---------------------------------------------------------------------------
   // Geometry and synthetic input.
 
+  /** Hit test that ignores the activity indicator, so it never blocks the agent's clicks. */
   function elementFromPointDeep(x, y) {
+    const host = indicator.host?.isConnected ? indicator.host : null;
+    if (host) host.style.setProperty('visibility', 'hidden', 'important');
+    try {
+      return elementFromPointPage(x, y);
+    } finally {
+      if (host) host.style.setProperty('visibility', 'visible', 'important');
+    }
+  }
+
+  function elementFromPointPage(x, y) {
     let el = document.elementFromPoint(x, y);
     let ox = 0;
     let oy = 0;
@@ -1565,6 +1576,7 @@
   async function waitFor({ text, textGone, selector, ref, state = 'visible', timeout = 10 }) {
     const limit = Math.min(Math.max(timeout, 0.5), 60) * 1000;
     const start = Date.now();
+    const stopSeq = indicator.stopSeq;
     let refEl = null;
     if (ref) {
       try {
@@ -1599,81 +1611,304 @@
       if (Date.now() - start > limit) {
         throw new AgentError(`Timed out after ${Math.round(limit / 1000)} s waiting for the condition.`);
       }
+      if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
       await sleep(120);
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Activity indicator: a glowing frame and a pill with a Stop button.
+  // Activity indicator: a soft glow around the page edge and a compact status pill
+  // with the agent's name, its current action and a Stop button.
 
-  const indicator = { host: null, pill: null, label: null, timer: null, hiddenForCapture: false };
+  const IDLE_TTL_MS = 30_000;
+  const STOPPED_MS = 5_000; // how long the "Stopped" confirmation stays
+  const STOP_GRACE_MS = 1_500; // updates already on their way when Stop was pressed are ignored
+  const INDICATOR_CSS = `
+    * { box-sizing: border-box; }
+    .wrap { position: absolute; inset: 0; pointer-events: none; }
+    .frame { position: absolute; inset: 0; pointer-events: none; transition: opacity .4s ease; }
+    .glow {
+      position: absolute; inset: 0;
+      box-shadow: inset 0 0 0 1.5px rgba(255, 112, 72, .78), inset 0 0 16px 1px rgba(232, 51, 109, .42), inset 0 0 56px 6px rgba(255, 107, 61, .14);
+      animation: breathe 3.4s ease-in-out infinite;
+    }
+    .edge { position: absolute; overflow: hidden; }
+    .edge.t { top: 0; left: 0; right: 0; height: 3px; }
+    .edge.b { bottom: 0; left: 0; right: 0; height: 3px; }
+    .edge.l { top: 0; bottom: 0; left: 0; width: 3px; }
+    .edge.r { top: 0; bottom: 0; right: 0; width: 3px; }
+    .edge::before { content: ''; position: absolute; opacity: .95; filter: blur(.6px); }
+    .edge.t::before, .edge.b::before { top: 0; bottom: 0; left: -30%; width: 30%; background: linear-gradient(90deg, transparent, #ffd6b8 35%, #ff6b3d 60%, #e8336d 85%, transparent); }
+    .edge.l::before, .edge.r::before { left: 0; right: 0; top: -30%; height: 30%; background: linear-gradient(180deg, transparent, #ffd6b8 35%, #ff6b3d 60%, #e8336d 85%, transparent); }
+    .edge.t::before { animation: run-x 6s linear infinite; }
+    .edge.r::before { animation: run-y 6s linear infinite 1.5s; }
+    .edge.b::before { animation: run-x-back 6s linear infinite 3s; }
+    .edge.l::before { animation: run-y-back 6s linear infinite 4.5s; }
+    @keyframes breathe { 0%, 100% { opacity: .72; } 50% { opacity: 1; } }
+    @keyframes run-x { 0% { transform: translateX(0); } 25%, 100% { transform: translateX(434%); } }
+    @keyframes run-x-back { 0% { transform: translateX(434%); } 25%, 100% { transform: translateX(0); } }
+    @keyframes run-y { 0% { transform: translateY(0); } 25%, 100% { transform: translateY(434%); } }
+    @keyframes run-y-back { 0% { transform: translateY(434%); } 25%, 100% { transform: translateY(0); } }
+    .wrap[data-state="idle"] .glow { animation-duration: 5.5s; opacity: .6; }
+    .wrap[data-state="idle"] .edge { display: none; }
+    .wrap[data-state="stopped"] .frame { opacity: 0; }
+
+    .pill {
+      position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 10px;
+      min-width: 248px; max-width: min(520px, calc(100vw - 24px));
+      padding: 7px 7px 7px 8px; border-radius: 14px;
+      background: rgba(23, 23, 28, .9);
+      -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6);
+      color: #f5f5f7; text-align: left; letter-spacing: 0;
+      font: 500 13px/1.25 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      box-shadow: 0 12px 32px -8px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .18), 0 0 0 1px rgba(255, 255, 255, .1), inset 0 1px 0 rgba(255, 255, 255, .07);
+      pointer-events: auto; user-select: none; -webkit-user-select: none; cursor: default;
+      animation: enter .26s cubic-bezier(.2, .8, .2, 1) both;
+    }
+    @keyframes enter { from { opacity: 0; transform: translate(-50%, 10px) scale(.97); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
+    .mark {
+      position: relative; flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, #ff6b3d, #e8336d);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16), 0 2px 8px rgba(232, 51, 109, .35);
+    }
+    .mark svg { width: 17px; height: 17px; display: block; }
+    .ring {
+      position: absolute; inset: -4px; border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, .1); border-top-color: rgba(255, 200, 168, .95); border-right-color: rgba(255, 140, 110, .6);
+      animation: spin .9s linear infinite;
+    }
+    .wrap[data-state="idle"] .ring, .wrap[data-state="stopped"] .ring { display: none; }
+    .wrap[data-state="stopped"] .mark { background: #4a4b55; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .text { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 1px; }
+    .who { font-weight: 650; font-size: 13px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .what { font-size: 12px; font-weight: 450; color: rgba(245, 245, 247, .66); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stop {
+      all: unset; box-sizing: border-box; flex: 0 0 auto;
+      display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 11px; border-radius: 9px;
+      font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #fff; background: rgba(255, 255, 255, .13); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16);
+      cursor: pointer; transition: background-color .12s ease;
+    }
+    .stop:hover { background: rgba(255, 255, 255, .21); }
+    .stop:active { background: rgba(255, 255, 255, .28); }
+    .stop:focus-visible { outline: 2px solid #ffb48f; outline-offset: 2px; }
+    .stop .sq { width: 8px; height: 8px; border-radius: 2px; background: currentColor; }
+    .wrap[data-state="stopped"] .stop { display: none; }
+    @media (max-width: 520px) {
+      .pill { left: 10px; right: 10px; bottom: 10px; transform: none; min-width: 0; max-width: none; animation-name: enter-small; }
+      @keyframes enter-small { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+    }
+    @media (max-height: 240px) { .what { display: none; } .pill { bottom: 8px; } }
+    @media (prefers-reduced-motion: reduce) {
+      .glow, .ring, .pill { animation: none; }
+      .glow { opacity: .9; }
+      .edge { display: none; }
+      .frame, .stop { transition: none; }
+    }
+    @media (forced-colors: active) {
+      .pill { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
+      .who, .what { color: CanvasText; }
+      .stop { border: 1px solid ButtonText; color: ButtonText; background: ButtonFace; }
+      .glow { box-shadow: inset 0 0 0 3px Highlight; }
+    }
+    @media print { .wrap { display: none; } }
+  `;
+
+  const indicator = { host: null, els: null, timer: null, hiddenForCapture: false, state: 'hidden', busy: 0, stopSeq: 0, stoppedAt: 0, styles: '' };
+
+  function hostStyle(host, overrides = {}) {
+    const props = {
+      position: 'fixed', inset: '0', margin: '0', padding: '0', border: '0', 'z-index': '2147483647',
+      'pointer-events': 'none', display: 'block', visibility: 'visible', opacity: '1', contain: 'strict',
+      transform: 'none', filter: 'none', 'clip-path': 'none', background: 'transparent', ...overrides,
+    };
+    for (const [k, v] of Object.entries(props)) host.style.setProperty(k, v, 'important');
+  }
+
+  function h(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function logoMark() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 128 128');
+    svg.setAttribute('aria-hidden', 'true');
+    const corners = document.createElementNS(NS, 'path');
+    corners.setAttribute('d', 'M30 52V40A10 10 0 0 1 40 30H52M98 52V40A10 10 0 0 0 88 30H76M30 76V88A10 10 0 0 0 40 98H52M98 76V88A10 10 0 0 1 88 98H76');
+    corners.setAttribute('fill', 'none');
+    corners.setAttribute('stroke', '#fff');
+    corners.setAttribute('stroke-width', '11');
+    corners.setAttribute('stroke-linecap', 'round');
+    const cursor = document.createElementNS(NS, 'path');
+    cursor.setAttribute('d', 'M50 42L50 86L60.5 76L68 92.5L76.5 88.5L69 72.5L83 72.5Z');
+    cursor.setAttribute('fill', '#fff');
+    svg.append(corners, cursor);
+    return svg;
+  }
+
+  /** Constructable style sheets are not affected by a page's style-src policy; <style> is the fallback. */
+  function applyStyles(root) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(INDICATOR_CSS);
+      root.adoptedStyleSheets = [sheet];
+      if (root.adoptedStyleSheets.length === 1) return 'sheet';
+    } catch {
+      /* fall back below */
+    }
+    root.append(h('style', '', INDICATOR_CSS));
+    return 'element';
+  }
 
   function buildIndicator() {
     const host = document.createElement(HOST_TAG);
+    hostStyle(host);
     const root = host.attachShadow({ mode: 'closed' });
-    Object.assign(host.style, { position: 'fixed', inset: '0', zIndex: '2147483647', pointerEvents: 'none', display: 'block', contain: 'strict' });
-    const frameEl = document.createElement('div');
-    Object.assign(frameEl.style, {
-      position: 'absolute', inset: '0', borderRadius: '0', pointerEvents: 'none',
-      boxShadow: 'inset 0 0 0 2px rgba(255,94,58,0.9), inset 0 0 28px 4px rgba(255,64,120,0.35)',
-    });
-    const pill = document.createElement('div');
-    Object.assign(pill.style, {
-      position: 'absolute', left: '50%', bottom: '18px', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center',
-      gap: '10px', padding: '7px 8px 7px 14px', borderRadius: '999px', background: 'rgba(20,21,27,0.94)', color: '#f5f5f7',
-      font: '500 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif', boxShadow: '0 6px 24px rgba(0,0,0,0.35)', pointerEvents: 'auto',
-      userSelect: 'none', whiteSpace: 'nowrap', letterSpacing: '0',
-    });
-    const dot = document.createElement('span');
-    Object.assign(dot.style, { width: '8px', height: '8px', borderRadius: '50%', background: 'linear-gradient(135deg,#ff6b3d,#e8336d)', flex: '0 0 auto' });
-    const label = document.createElement('span');
-    const stop = document.createElement('button');
+    indicator.styles = applyStyles(root);
+    const wrap = h('div', 'wrap');
+    const frameEl = h('div', 'frame');
+    frameEl.append(h('div', 'glow'), h('div', 'edge t'), h('div', 'edge r'), h('div', 'edge b'), h('div', 'edge l'));
+    const pill = h('div', 'pill');
+    pill.setAttribute('role', 'group');
+    pill.setAttribute('aria-label', 'AI agent activity');
+    const mark = h('div', 'mark');
+    mark.append(logoMark(), h('div', 'ring'));
+    const text = h('div', 'text');
+    const who = h('div', 'who');
+    const what = h('div', 'what');
+    text.append(who, what);
+    const stop = h('button', 'stop');
     stop.type = 'button';
-    stop.textContent = 'Stop';
-    Object.assign(stop.style, {
-      all: 'unset', cursor: 'pointer', padding: '5px 12px', borderRadius: '999px', background: '#ffffff', color: '#14151b',
-      font: '600 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif',
-    });
+    stop.append(h('span', 'sq'), document.createTextNode('Stop'));
     stop.addEventListener('click', (event) => {
-      if (!event.isTrusted) return;
-      label.textContent = 'Stopped. Resume from the extension.';
-      stop.remove();
-      try { ext.runtime.sendMessage({ type: 'user_stop' }); } catch { /* extension reloaded */ }
+      if (!event.isTrusted) return; // page scripts cannot press Stop
+      event.stopPropagation();
+      indicator.stopSeq++;
+      indicator.stoppedAt = Date.now();
+      setIndicator({ state: 'stopped', client: 'Stopped', action: 'All agents are paused. Resume from the Trap in Chrome button.', ttlMs: STOPPED_MS });
+      try {
+        Promise.resolve(ext.runtime.sendMessage({ type: 'user_stop' })).catch(() => {});
+      } catch {
+        /* extension reloaded */
+      }
     });
-    pill.append(dot, label, stop);
-    root.append(frameEl, pill);
-    try {
-      dot.animate([{ opacity: 1 }, { opacity: 0.35 }, { opacity: 1 }], { duration: 1600, iterations: Infinity });
-    } catch { /* animations unavailable */ }
+    // Keep page handlers from seeing clicks and keys meant for the indicator.
+    for (const type of ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup']) {
+      pill.addEventListener(type, (event) => event.stopPropagation());
+    }
+    pill.append(mark, text, stop);
+    wrap.append(frameEl, pill);
+    root.append(wrap);
     indicator.host = host;
-    indicator.pill = pill;
-    indicator.label = label;
-    indicator.stop = stop;
+    indicator.els = { wrap, pill, who, what, stop };
   }
 
-  function showIndicator(sessionLabel) {
+  /**
+   * Shows or updates the indicator. state: 'busy' (an action is running), 'idle' (between
+   * steps), 'stopped' (the user pressed Stop) or 'hidden'. The indicator hides itself after
+   * ttlMs unless an action is still running.
+   */
+  function setIndicator({ state = 'busy', client, action, ttlMs, paused = false } = {}) {
+    if (paused) indicator.stopSeq++; // agents were paused from the toolbar: end waits on this page
+    if (indicator.state === 'stopped' && state !== 'stopped') {
+      // Keep the "Stopped" confirmation in view. Pausing hides indicators everywhere; only a
+      // new action, after the user resumed, replaces it early.
+      const age = Date.now() - indicator.stoppedAt;
+      if (age < STOPPED_MS && (state !== 'busy' || age < STOP_GRACE_MS)) return;
+    }
+    if (state === 'hidden') return hideIndicator();
     if (!document.documentElement) return;
     if (!indicator.host) buildIndicator();
-    indicator.label.textContent = `${sessionLabel || 'An AI agent'} is using this tab`;
-    if (!indicator.stop.isConnected) indicator.pill.append(indicator.stop);
+    const { wrap, who, what, stop } = indicator.els;
+    const name = truncate(client || 'AI agent', 48);
+    who.textContent = name;
+    what.textContent = truncate(action || (state === 'idle' ? 'Waiting for the next step' : 'Working'), 90);
+    wrap.dataset.state = state;
+    stop.setAttribute('aria-label', `Stop ${name} and pause all agents`);
+    stop.title = 'Pause all agents in this browser';
+    indicator.state = state;
     if (!indicator.host.isConnected) document.documentElement.append(indicator.host);
-    if (!indicator.hiddenForCapture) indicator.host.style.display = 'block';
+    hostStyle(indicator.host, { display: indicator.hiddenForCapture ? 'none' : 'block' });
+    scheduleHide(ttlMs ?? IDLE_TTL_MS);
+  }
+
+  function scheduleHide(ms) {
     clearTimeout(indicator.timer);
-    indicator.timer = setTimeout(hideIndicator, 45_000);
+    indicator.timer = setTimeout(() => {
+      if (indicator.busy > 0) return scheduleHide(ms);
+      hideIndicator();
+    }, ms);
   }
 
   function hideIndicator() {
     clearTimeout(indicator.timer);
+    indicator.state = 'hidden';
     if (indicator.host) indicator.host.remove();
+  }
+
+  /** Words for the action, naming the element when the command targets one. */
+  function describeAction(cmd, args, base) {
+    if (!args.ref) return base;
+    let target;
+    try {
+      target = resolveRef(args.ref);
+    } catch {
+      return base;
+    }
+    const name = truncate(nameOf(target, roleOf(target)) || '', 40);
+    if (!name) return base;
+    const phrases = {
+      click: `Clicking “${name}”`,
+      type: `Typing in “${name}”`,
+      hover: `Pointing at “${name}”`,
+      keys: `${base} in “${name}”`,
+      scroll: `Scrolling to “${name}”`,
+      wait: `Waiting for “${name}”`,
+      snapshot: `Reading “${name}”`,
+      text: `Reading “${name}”`,
+    };
+    return phrases[cmd] ?? base;
+  }
+
+  function indicatorState() {
+    const host = indicator.host;
+    const shown = Boolean(host?.isConnected) && host.style.getPropertyValue('display') !== 'none';
+    const box = (node) => {
+      if (!shown || !node?.isConnected) return null;
+      const r = node.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    };
+    const pill = indicator.els?.pill;
+    return {
+      shown,
+      state: indicator.state,
+      client: indicator.els?.who.textContent ?? '',
+      action: indicator.els?.what.textContent ?? '',
+      pill: box(pill),
+      stop: indicator.state === 'stopped' ? null : box(indicator.els?.stop),
+      styled: shown ? getComputedStyle(pill).position === 'absolute' : false,
+      styles: indicator.styles,
+      stopSeq: indicator.stopSeq,
+    };
   }
 
   // ---------------------------------------------------------------------------
   // Viewport info for screenshots and coordinate clicks.
 
-  function viewport({ hideIndicator: hide }) {
+  async function viewport({ hideIndicator: hide }) {
     if (indicator.host) {
       indicator.hiddenForCapture = !!hide;
-      indicator.host.style.display = hide ? 'none' : 'block';
+      indicator.host.style.setProperty('display', hide ? 'none' : 'block', 'important');
+      // Let the page repaint without the indicator before the browser captures it.
+      if (hide && indicator.host.isConnected) await frame();
     }
     return {
       width: innerWidth,
@@ -1713,24 +1948,31 @@
     wait: waitFor,
     viewport,
     rect: rectOf,
-    hideIndicator: () => (hideIndicator(), {}),
+    indicator: (update) => (setIndicator(update), {}),
+    indicatorState,
     ping: () => ({ ok: true }),
   };
 
   async function run(cmd, args = {}) {
     const fn = COMMANDS[cmd];
     if (!fn) return { error: `Unknown page command ${cmd}` };
+    const show = Boolean(args.indicator) && cmd !== 'indicator' && cmd !== 'indicatorState';
     try {
-      if (args.session && cmd !== 'viewport' && cmd !== 'hideIndicator') showIndicator(args.session);
+      if (show) {
+        indicator.busy++;
+        setIndicator({ state: 'busy', client: args.indicator.client, action: describeAction(cmd, args, args.indicator.action || 'Working') });
+      }
       const result = await fn(args);
       return result ?? {};
     } catch (err) {
       return { error: err instanceof AgentError ? err.message : `Page error: ${err?.message || err}` };
+    } finally {
+      if (show) indicator.busy = Math.max(0, indicator.busy - 1);
     }
   }
 
   Object.defineProperty(globalThis, '__trapInChrome', {
-    value: Object.freeze({ run, version: '0.1.0', _test: { parseKeys, roleOf, nameOf } }),
+    value: Object.freeze({ run, version: '0.2.0', _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState } }),
     configurable: false,
     enumerable: false,
     writable: false,

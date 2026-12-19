@@ -25,6 +25,10 @@ if (!request) {
   finish('Closing…');
 } else {
   el('origin').textContent = request.display;
+  el('explain').textContent =
+    request.tabScope === 'all'
+      ? 'If you allow it, AI agents can read and interact with this site in any regular tab. They cannot read your saved passwords or cookies.'
+      : 'If you allow it, the agent can read and interact with this site in tabs it opened or tabs you shared. It cannot read your saved passwords or cookies, or use your other tabs.';
   el('who').innerHTML = '';
   const strong = document.createElement('strong');
   strong.textContent = request.sessionLabel;

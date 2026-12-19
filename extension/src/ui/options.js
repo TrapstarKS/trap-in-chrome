@@ -62,6 +62,11 @@ async function load() {
   el('forget').disabled = !data.paired;
   for (const r of document.querySelectorAll('input[name=placement]')) r.checked = r.value === settings.tabPlacement;
   for (const r of document.querySelectorAll('input[name=sitemode]')) r.checked = r.value === settings.siteMode;
+  for (const r of document.querySelectorAll('input[name=tabscope]')) r.checked = r.value === settings.tabScope;
+  const full = settings.siteMode === 'all' && settings.tabScope === 'all';
+  el('access-chip').dataset.tone = full ? 'warn' : 'ok';
+  el('access-chip-text').textContent = full ? 'Full access' : 'Restricted';
+  el('welcome-restrict').disabled = !full;
   siteList('allowed', settings.allowedSites, 'allowed');
   siteList('blocked', settings.blockedSites, 'blocked');
   el('grants').textContent = data.grants.length ? data.grants.join(', ') : 'None';
@@ -82,6 +87,8 @@ el('label').addEventListener('change', (e) => save({ label: e.target.value }));
 el('port').addEventListener('change', (e) => save({ port: Number(e.target.value) }));
 for (const r of document.querySelectorAll('input[name=placement]')) r.addEventListener('change', () => save({ tabPlacement: r.value }));
 for (const r of document.querySelectorAll('input[name=sitemode]')) r.addEventListener('change', () => save({ siteMode: r.value }));
+for (const r of document.querySelectorAll('input[name=tabscope]')) r.addEventListener('change', () => save({ tabScope: r.value }));
+el('welcome-restrict').addEventListener('click', () => save({ siteMode: 'ask', tabScope: 'agent' }));
 
 for (const form of document.querySelectorAll('form.add')) {
   form.addEventListener('submit', async (event) => {

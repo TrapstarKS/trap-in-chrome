@@ -35,6 +35,8 @@ Other clients (JSON):
 
 Then install the browser extension. Ask your AI app to check the browser status, and enter the pairing code it shows in the extension popup.
 
+By default a paired app can use every regular tab and every website except the ones you block. You can restrict it in the extension's settings. The browser shows your app's name (from the MCP `initialize` message) in the page while it works, with a Stop button.
+
 ## Commands
 
 ```text

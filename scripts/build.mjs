@@ -16,7 +16,7 @@ const DIST = path.join(root, 'dist');
 
 const ICONS = { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/icon-48.png', 128: 'icons/icon-128.png' };
 const ACTION_ICONS = { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/icon-48.png' };
-const DESCRIPTION = 'Let AI apps on your computer use this browser through a local MCP server, with per-site consent.';
+const DESCRIPTION = 'Let AI apps on your computer use this browser through a local MCP server. You choose which sites and tabs they may use.';
 
 export function manifestFor(target) {
   const common = {

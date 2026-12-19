@@ -77,3 +77,54 @@ test('browser detection', () => {
   const edge = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0';
   assert.deepEqual(detectBrowser(edge, [{ brand: 'Microsoft Edge' }]), { name: 'Edge', version: '159.0.0.0', platform: 'Linux' });
 });
+
+test('access helpers: full access, regular tabs and settings migration', async () => {
+  const { DEFAULT_ACCESS, isFullAccess, isRegularTab, migrateSettings, SETTINGS_VERSION } = await import('../extension/src/lib/policy.js');
+  assert.deepEqual({ ...DEFAULT_ACCESS }, { siteMode: 'all', tabScope: 'all' });
+  assert.equal(isFullAccess({ siteMode: 'all', tabScope: 'all' }), true);
+  assert.equal(isFullAccess({ siteMode: 'ask', tabScope: 'all' }), false);
+  assert.equal(isFullAccess({ siteMode: 'all', tabScope: 'agent' }), false);
+
+  const normal = { type: 'normal', incognito: false };
+  assert.equal(isRegularTab({ id: 1, incognito: false }, normal), true);
+  assert.equal(isRegularTab({ id: 1, incognito: true }, normal), false, 'private tab');
+  assert.equal(isRegularTab({ id: 1 }, { type: 'normal', incognito: true }), false, 'private window');
+  assert.equal(isRegularTab({ id: 1 }, { type: 'popup' }), false);
+  assert.equal(isRegularTab({ id: 1 }, { type: 'devtools' }), false);
+  assert.equal(isRegularTab({ id: 1 }, null), false, 'unknown window');
+
+  const defaults = { port: 1, siteMode: 'all', tabScope: 'all', blockedSites: [], settingsVersion: SETTINGS_VERSION };
+  assert.deepEqual(migrateSettings(null, defaults), { settings: defaults, migrated: false });
+  const current = migrateSettings({ siteMode: 'ask', tabScope: 'all', settingsVersion: 2 }, defaults);
+  assert.equal(current.migrated, false);
+  assert.equal(current.settings.siteMode, 'ask');
+  const v1 = migrateSettings({ siteMode: 'ask', blockedSites: ['bank.example'] }, defaults);
+  assert.equal(v1.migrated, true);
+  assert.equal(v1.keptRestricted, true);
+  assert.deepEqual([v1.settings.siteMode, v1.settings.tabScope, v1.settings.settingsVersion], ['ask', 'agent', 2]);
+  assert.deepEqual(v1.settings.blockedSites, ['bank.example']);
+  const v1All = migrateSettings({ siteMode: 'all' }, defaults);
+  assert.deepEqual([v1All.settings.siteMode, v1All.settings.tabScope], ['all', 'agent'], 'never widens tab access on upgrade');
+  const portOnly = migrateSettings({ port: 19000 }, defaults);
+  assert.deepEqual([portOnly.settings.siteMode, portOnly.settings.tabScope, portOnly.settings.port], ['all', 'all', 19000]);
+});
+
+test('blocked sites win over full access and grants', () => {
+  const full = { siteMode: 'all', tabScope: 'all', allowedSites: ['bank.example'], blockedSites: ['bank.example'] };
+  assert.equal(siteDecision('https://bank.example/', full, ['https://bank.example']), 'blocked');
+  assert.equal(siteDecision('https://any.example/', { siteMode: 'all', blockedSites: [] }), 'allowed');
+  assert.equal(siteDecision('https://chromewebstore.google.com/', full), 'builtin-blocked');
+  assert.equal(siteDecision('chrome://settings', full), 'unsupported');
+});
+
+test('activity text describes the action without page data', async () => {
+  const { activityText } = await import('../extension/src/lib/policy.js');
+  assert.equal(activityText('navigate', { url: 'https://example.com/a?b' }), 'Loading example.com');
+  assert.equal(activityText('navigate', { action: 'back' }), 'Going back');
+  assert.equal(activityText('tab_open', { url: 'http://localhost:3000/' }), 'Opening http://localhost:3000');
+  assert.equal(activityText('type_text', { text: 'hunter2' }), 'Typing', 'typed text is never shown');
+  assert.equal(activityText('fill_form', { fields: [{}, {}, {}] }), 'Filling 3 fields');
+  assert.equal(activityText('screenshot'), 'Taking a screenshot');
+  assert.equal(activityText('wait_for', { text: 'x'.repeat(80) }).length <= 55, true);
+  assert.equal(activityText('mystery'), 'Working');
+});

@@ -26,14 +26,17 @@ server/                 MCP server (Node.js 22+, no dependencies)
   src/auth.js           Pairing codes, HMAC helpers
   src/pairing-store.js  pairings.json
   src/config.js         Paths, port, private file writes, hub secret
+  src/client-name.js    Display name for the MCP client (shown in the browser)
 extension/src/          WebExtension sources, shared by all browsers
   background.js         Entry: bridge connection, messages from UI pages, tab listeners
   lib/bridge-client.js  Browser side of the protocol (also used by tests in Node)
-  lib/policy.js         URL normalization, site matching, browser detection
-  bg/tools.js           Tool implementations
+  lib/policy.js         URL normalization, site matching, settings migration, activity text
+  bg/tools.js           Tool implementations and tab scope (agent, shared, user)
   bg/sites.js           Site consent and the request window
-  bg/state.js           Sessions, tab scope, grants (storage.session)
-  bg/tabs.js            Navigation waits, activity watching, tab groups
+  bg/state.js           Sessions, owned and shared tabs, grants (storage.session)
+  bg/store.js           Settings (storage.local), pairing, notices
+  bg/activity.js        Which tab each session is using; drives the indicator and badge
+  bg/tabs.js            Navigation waits, activity watching, tab groups, tab listing
   bg/page.js            Injects and calls the page agent
   bg/capture.js         Screenshots and coordinate mapping
   content.js            Page agent: outline, find, text, input synthesis, indicator
@@ -44,7 +47,7 @@ tests/                  node:test suites
 
 ## MCP server
 
-`serve` (the default command) starts a `Bridge` and an `McpServer` on stdin/stdout. Logs go to stderr. After `initialize`, the client name (for example `claude-code`) becomes the session label "Claude Code". It is shown in the browser's tab group, the popup and the request window.
+`serve` (the default command) starts a `Bridge` and an `McpServer` on stdin/stdout. Logs go to stderr. After `initialize`, the client's `clientInfo` becomes the session label (`client-name.js`): a `title` is used as is, and known names map to their product name (`claude-code` → "Claude Code", `codex-mcp-client` → "Codex", `cursor-vscode` → "Cursor"). Other names are title-cased; control characters are removed and the label is limited to 48 characters. Nothing is hardcoded to one vendor. The label is shown in the on-page indicator, the browser's tab group, the toolbar tooltip, the popup and the request window.
 
 Browser tools are passed through to the extension unchanged after argument validation. `browser_status`, `browser_select` and `batch` run in the server.
 
@@ -91,10 +94,11 @@ Close codes: `4001` pairing revoked, `4002` replaced by a newer connection of th
 
 **Tool execution.**
 
-1. Resolve the tab and check that it is in the session's scope.
-2. Wait for loading to finish.
-3. Check the URL scheme and site consent. This may open the request window.
-4. Run the page agent with `scripting.executeScript`, injecting `content.js` on first use.
+1. Resolve the tab: the `tabId` argument, the session's current tab, or (reading tools only, with all tabs allowed) the tab in front of the last focused normal window.
+2. Check that it is in the session's scope. Scope is `agent` (opened by the session), `shared` (shared by the user) or `user` (a regular tab, when `tabScope` is `all`). Private windows, non-normal windows and other sessions' tabs never are.
+3. Wait for loading to finish. A discarded tab is reloaded first.
+4. Check the URL scheme and the site decision (`allowed`, `ask` or `blocked`). `ask` opens the request window; `blocked` always refuses.
+5. Record the activity and show the indicator, then run the page agent with `scripting.executeScript`, injecting `content.js` on first use. Nothing is injected before steps 2–4 pass.
 
 Actions that can navigate (click, type, fill, keys) watch the tab. If the page starts loading, the tool stops waiting for the old document, waits for the new one and reports the new URL. New tabs opened by an agent tab join its session.
 
@@ -104,7 +108,11 @@ Actions that can navigate (click, type, fill, keys) watch the tab. If the page s
 - *Outline.* Walks the flat tree: open and closed shadow roots, slots and same-origin iframes. It computes ARIA roles and accessible names, skips hidden content, and masks sensitive values.
 - *Typing.* Uses `document.execCommand('insertText')` where possible, so frameworks and editors receive normal `beforeinput` and `input` events. Otherwise it falls back to the native value setter plus `input` and `change` events.
 - *Keys.* Dispatches keyboard events, then emulates the browser default when the page does not cancel it.
-- *Indicator.* A closed shadow root with a glowing frame and a Stop pill. It is hidden during screenshots.
+- *Indicator.* A custom element with inline `!important` styles and `pointer-events: none`, holding a closed shadow root. Styles come from a constructable stylesheet, so a strict page CSP does not block them. It draws a breathing edge glow, light that runs along the edges, and a pill with the client name, the action and a Stop button; only the pill takes pointer events. Text is set with `textContent`. It supports `prefers-reduced-motion`, forced colors and narrow or short viewports, is excluded from print, and is hidden (with a frame wait) before every screenshot. Hit testing for coordinate clicks ignores it.
+
+**Activity.** `bg/activity.js` tracks, per tab, the session using it, the action text and a busy counter. Each tool call begins activity on the tab it resolves, and finishes it afterwards: the current tab turns idle ("Waiting for the next step"), the session's other tabs are cleared. The indicator hides itself after 30 seconds without updates as a safety net; the background clears it after 20 seconds idle, on pause, when the session ends or when access is narrowed. Clearing never injects: it runs only if the page agent was already used on that origin. The toolbar badge shows "AI" on the tab in use.
+
+**Stop.** The pill's Stop button accepts only trusted clicks and sends `user_stop`. The background accepts it from its own content script in any tab, pauses all agents, cancels pending site requests and clears every indicator. The page that was clicked keeps a "paused" confirmation for five seconds. In-page waits end at once.
 
 **Screenshots.** `tabs.captureVisibleTab` grabs the viewport. The image is cropped for an element, scaled to CSS pixels (at most 1568 px on the longest side) and re-encoded with `OffscreenCanvas`. The scale and offset are remembered per tab, so `click` coordinates from the image map back to the page.
 

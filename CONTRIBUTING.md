@@ -21,9 +21,9 @@ Point your MCP client at `server/bin/trap-in-chrome-mcp.js` while developing. Se
 
 | Command | What it covers |
 | --- | --- |
-| `npm test` | WebSocket framing, pairing and mutual auth, origin and host policy, hub/peer routing and failover, MCP stdio handshake and tool routing (with a fake browser that uses the real extension bridge client), URL and site policy, key parsing, manifests, deterministic zips |
+| `npm test` | WebSocket framing, pairing and mutual auth, origin and host policy, hub/peer routing and failover, MCP stdio handshake and tool routing (with a fake browser that uses the real extension bridge client), URL and site policy, access scope and settings migration (with an in-memory WebExtension API in `tests/fake-browser.mjs`), the indicator and Stop (page agent in a fake DOM), client names, key parsing, manifests, deterministic zips |
 | `npm run check` | Syntax check of every JavaScript file |
-| `npm run smoke` | End-to-end test: builds the extension, loads it into a throwaway Chrome profile via the DevTools pipe, pairs through the popup and drives 20+ real tool calls against a local fixture site |
+| `npm run smoke` | End-to-end test: builds the extension, loads it into a throwaway Chrome profile via the DevTools pipe, pairs through the popup and drives real tool calls against local fixture sites, with default (full) access and then restricted access |
 | `npm run smoke -- --browser firefox` | The same in Firefox via WebDriver BiDi |
 | `npm run smoke -- --browser opera` | The same in Opera GX |
 
@@ -31,7 +31,10 @@ Smoke options:
 
 - `--headful` shows the browser.
 - `--keep` keeps the temporary profile.
-- `--shots <dir>` saves UI screenshots.
+- `--shots <dir>` saves UI screenshots (`indicator.png`, `popup.png`, `access.png`, `prompt.png`). The README images in `docs/assets` come from `npm run smoke -- --shots docs/assets`.
+- `--mode default|restricted|both` picks the access modes to test. Default `both`.
+- `--client "Name"` sets the MCP client title shown in the indicator. Default "Smoke Test".
+- `--url <https://…>` adds a timing check against a real page.
 - `CHROME_PATH`, `OPERA_PATH` and `FIREFOX_PATH` override the browser location.
 
 The smoke test never touches your own browser profile.
@@ -49,7 +52,7 @@ Please add or update tests with every change. Bridge and auth changes need tests
 
 1. Define it in `server/src/tools.js` (`TOOL_DEFINITIONS`): name, description, JSON schema, annotations.
 2. Implement it in `extension/src/bg/tools.js`. If it touches the page, add a command to `extension/src/content.js`.
-3. Keep the security model intact. Run tools only on scoped tabs after `pageTab()`. Never evaluate agent-supplied code. Never expose secrets.
+3. Keep the security model intact. Run tools only on scoped tabs after `pageTab()`. Never evaluate agent-supplied code. Never expose secrets. Give the tool readable indicator text in `activityText()` (`extension/src/lib/policy.js`).
 4. Document it in `docs/tools.md` and the README table.
 5. Add a smoke check.
 

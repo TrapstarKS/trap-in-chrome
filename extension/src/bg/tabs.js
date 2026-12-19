@@ -1,4 +1,5 @@
 import { ext, hasTabGroups, sleep, ToolError, withTimeout } from '../lib/ext.js';
+import { displayOrigin, originOf } from '../lib/policy.js';
 
 /**
  * Waits for a navigation started after this call to finish loading.
@@ -151,14 +152,14 @@ async function targetWindow(state, session, placement) {
   if (placement === 'window') {
     if (session.windowId != null) {
       const win = await ext.windows.get(session.windowId).catch(() => null);
-      if (win) return win.id;
+      if (win && !win.incognito && win.type === 'normal') return win.id;
     }
     return null;
   }
   const win = await ext.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
-  if (win && win.type === 'normal') return win.id;
+  if (win && !win.incognito && win.type === 'normal') return win.id;
   const all = await ext.windows.getAll({ windowTypes: ['normal'] });
-  return all[0]?.id ?? null;
+  return all.find((w) => !w.incognito)?.id ?? null;
 }
 
 /** Opens a tab owned by the session and makes it current. */
@@ -181,10 +182,24 @@ export async function openAgentTab(state, session, url, { background = false, pl
   return tab;
 }
 
-export function tabLine(tab, { current, scope } = {}) {
+/**
+ * One line of tabs_list. `scope` is 'agent', 'shared' or 'user'. `site` is the site decision:
+ * tabs on blocked sites show no title or URL, and tabs on sites that still need the user's
+ * approval show only the site.
+ */
+export function tabLine(tab, { current, scope, site = 'allowed', windowLabel = '' } = {}) {
+  const tags = [];
+  if (scope === 'shared') tags.push('shared by the user');
+  else if (scope === 'user') tags.push("the user's tab");
+  if (tab.active) tags.push('in front');
+  if (windowLabel) tags.push(windowLabel);
+  const tag = tags.length ? ` (${tags.join(', ')})` : '';
+  const head = `${current ? '*' : ' '} [${tab.id}]`;
+  if (site === 'blocked') return `${head} Blocked by the user; not available${tag}`;
+  if (site === 'builtin-blocked') return `${head} Browser store page; extensions cannot use it${tag}`;
+  if (site === 'ask') return `${head} ${displayOrigin(originOf(tab.url))} — needs the user's approval before use${tag}`;
   const title = (tab.title || '(untitled)').slice(0, 80);
-  const tag = scope === 'shared' ? ' (shared by user)' : '';
-  return `${current ? '*' : ' '} [${tab.id}] ${title} — ${tab.url || tab.pendingUrl || 'about:blank'}${tag}`;
+  return `${head} ${title} — ${tab.url || tab.pendingUrl || 'about:blank'}${tag}`;
 }
 
 export function footer(tab) {
