@@ -9,7 +9,7 @@ import { createLogger } from '../src/log.js';
 import { configDir, resolvePort } from '../src/config.js';
 import { randomToken } from '../src/auth.js';
 import { PairingStore, publicPairing } from '../src/pairing-store.js';
-import { clientDisplayName } from '../src/client-name.js';
+import { clientDisplayName, sessionDisplayName } from '../src/client-name.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
@@ -34,6 +34,9 @@ Environment:
   TRAP_IN_CHROME_PORT   Loopback port for the browser bridge (default 18727).
   TRAP_IN_CHROME_HOME   Directory for pairings and the local hub secret.
   TRAP_IN_CHROME_LOG    debug | info | error | silent (default info, written to stderr).
+  TRAP_IN_CHROME_SCREENSHOT_DIR
+                        Folder where the screenshot tool may save images (its path
+                        argument). Off unless set.
 `;
 
 async function serve() {
@@ -79,7 +82,7 @@ function printStatus(status) {
     console.log(`  ${b.connected ? '●' : '○'} ${b.label}  id ${b.id.slice(0, 8)}  ${b.connected ? 'connected' : 'offline'}`);
   }
   const sessions = status.sessions.filter((s) => !s.label.startsWith('CLI'));
-  console.log(`Agent sessions: ${sessions.length ? sessions.map((s) => s.label).join(', ') : 'none'}`);
+  console.log(`Agent sessions: ${sessions.length ? sessions.map((s) => sessionDisplayName(s, sessions)).join(', ') : 'none'}`);
 }
 
 async function pair() {

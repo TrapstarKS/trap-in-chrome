@@ -5,7 +5,7 @@ import { Activity } from './bg/activity.js';
 import { AgentState } from './bg/state.js';
 import { SiteAccess } from './bg/sites.js';
 import { createTools } from './bg/tools.js';
-import { groupTab } from './bg/tabs.js';
+import { agentTabsCreated, groupTab } from './bg/tabs.js';
 import { hideIndicator, showIndicator } from './bg/page.js';
 import {
   DEFAULT_PORT,
@@ -26,7 +26,7 @@ const KEEPALIVE_MS = 20_000;
 const state = new AgentState();
 const sites = new SiteAccess(state);
 const activity = new Activity({ state, sites, show: showIndicator, hide: hideIndicator, isPaused: () => paused });
-const tools = createTools({ state, sites, activity });
+const tools = createTools({ state, sites, activity, isPaused: () => paused });
 
 const bridge = {
   conn: null,
@@ -57,7 +57,9 @@ const ready = (async () => {
 
 ext.alarms.create('trap-reconnect', { periodInMinutes: 0.5 });
 ext.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'trap-reconnect') ensureConnected();
+  if (alarm.name !== 'trap-reconnect') return;
+  ensureConnected();
+  if (bridge.conn?.open) ready.then(sweepEndedSessions);
 });
 ext.runtime.onStartup?.addListener(() => ensureConnected());
 ext.runtime.onInstalled?.addListener((details) => {
@@ -84,8 +86,10 @@ ext.tabs.onCreated.addListener((tab) => {
   const target = tab.pendingUrl || tab.url || '';
   if (target && !isWebUrl(target) && target !== 'about:blank') return; // browser and extension pages stay out
   ready.then(async () => {
+    await agentTabsCreated(); // a tab an agent is opening belongs to that agent, whatever its opener
+    if (state.ownerOf(tab.id)) return;
     const owner = state.ownerOf(tab.openerTabId);
-    if (!owner || owner.tabIds.includes(tab.id)) return;
+    if (!owner) return;
     state.addTab(owner, tab.id, { makeCurrent: false });
     await groupTab(state, owner, tab.id);
   });
@@ -287,7 +291,7 @@ async function handleRequest(method, params) {
     throw err;
   }
   try {
-    return await tools.run(params.session, params.name, params.args);
+    return await tools.run(params.session, params.name, params.args, { timeoutMs: params.timeoutMs });
   } finally {
     refreshBadge();
   }
@@ -305,14 +309,26 @@ async function setPausedState(on, { exceptTab } = {}) {
   return paused;
 }
 
+/** A session ended: hide its indicators and give its tabs back to the user. */
+function endSession(id) {
+  activity.hideSession(id);
+  for (const tabId of state.markClosed(id)) activity.hide(tabId);
+}
+
+/** Ends sessions that hold tabs but have been missing from the hub's list for a while. */
+function sweepEndedSessions() {
+  const live = new Set(state.active.map((s) => s.id));
+  for (const id of state.sweepMissing(live)) endSession(id);
+}
+
 function handleNote(name, data) {
   if (name === 'sessions') {
     state.setActive(data.list);
     const live = new Set(state.active.map((s) => s.id));
     for (const id of Object.keys(state.sessions)) if (!live.has(id)) activity.hideSession(id);
+    sweepEndedSessions();
   } else if (name === 'session_closed') {
-    state.markClosed(data.id);
-    activity.hideSession(data.id);
+    endSession(String(data?.id ?? ''));
   } else if (name === 'revoked') {
     setPairing(null);
     setStatus('unpaired', 'The pairing was revoked on the server. Pair again to reconnect.');
@@ -337,7 +353,7 @@ async function tabSummary(tabId) {
     origin: web ? originOf(tab.url) : null,
     display: web ? displayOrigin(originOf(tab.url)) : null,
     site: web ? await sites.status(tab.url) : 'unsupported',
-    owner: owner ? owner.label : null,
+    owner: owner ? state.displayLabel(owner) : null,
     shared: state.shared.includes(tab.id),
     private: Boolean(tab.incognito || win?.incognito),
     regular: (win?.type ?? 'normal') === 'normal',
@@ -350,7 +366,7 @@ async function popupState(tabId) {
   const settings = await getSettings();
   const sessions = state.active.map((s) => ({
     id: s.id,
-    label: s.label,
+    label: state.displayLabel(s),
     tabs: state.sessions[s.id]?.tabIds.length ?? 0,
     activity: activity.forSession(s.id),
   }));

@@ -1,6 +1,6 @@
 {
   "name": "trap-in-chrome-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local MCP server that lets AI apps use your browser through the Trap in Chrome extension.",
   "type": "module",
   "bin": {

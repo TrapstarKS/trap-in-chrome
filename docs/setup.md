@@ -28,14 +28,14 @@ Check your files against `SHA256SUMS.txt` before installing:
 ```sh
 shasum -a 256 *.zip                       # macOS
 sha256sum *.zip                            # Linux
-Get-FileHash .\trap-in-chrome-mcp-0.2.0.zip  # Windows PowerShell
+Get-FileHash .\trap-in-chrome-mcp-0.3.0.zip  # Windows PowerShell
 ```
 
 ## Install the extension
 
 ### Chrome, Edge, Brave
 
-1. Unzip `trap-in-chrome-chromium-0.2.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
+1. Unzip `trap-in-chrome-chromium-0.3.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
 2. Open `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`).
 3. Turn on **Developer mode**, click **Load unpacked** and select the folder.
 4. Pin **Trap in Chrome** from the puzzle-piece menu.
@@ -44,7 +44,7 @@ The browser asks for permission to "read and change all your data on all website
 
 ### Opera GX
 
-1. Unzip `trap-in-chrome-chromium-0.2.0.zip` into a folder you will keep.
+1. Unzip `trap-in-chrome-chromium-0.3.0.zip` into a folder you will keep.
 2. Open `opera://extensions`, turn on **Developer mode** and click **Load unpacked**.
 3. Pin the extension from the extensions button in the sidebar or toolbar.
 
@@ -52,14 +52,14 @@ The browser asks for permission to "read and change all your data on all website
 
 Firefox only installs extensions permanently when Mozilla has signed them.
 
-- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.2.0.zip`. The add-on stays until Firefox restarts.
+- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.3.0.zip`. The add-on stays until Firefox restarts.
 - **Permanent install:** this release does not include a Mozilla-signed `.xpi`. Use the temporary installation above.
 
 The Firefox build uses Manifest V2 with a persistent background page. Firefox fully supports Manifest V2, and a persistent page keeps the local connection reliable.
 
 ## Install the MCP server
 
-Unzip `trap-in-chrome-mcp-0.2.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
+Unzip `trap-in-chrome-mcp-0.3.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -139,6 +139,7 @@ Any client that launches stdio MCP servers works. Use `node` as the command and 
 | `TRAP_IN_CHROME_PORT` | `18727` | Loopback port of the bridge. If you change it, set the same port in the extension settings. |
 | `TRAP_IN_CHROME_HOME` | per-OS config dir | Where pairings and the hub secret are stored. |
 | `TRAP_IN_CHROME_LOG` | `info` | `debug`, `info`, `error` or `silent`. Logs go to stderr. |
+| `TRAP_IN_CHROME_SCREENSHOT_DIR` | not set | A folder where `screenshot` may save images when the agent passes `path` (plain file names only, never overwritten). Saving is off unless set. |
 
 The default config directory is `~/Library/Application Support/trap-in-chrome` on macOS, `%APPDATA%\trap-in-chrome` on Windows and `~/.config/trap-in-chrome` on Linux.
 

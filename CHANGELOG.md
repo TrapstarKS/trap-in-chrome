@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.3.0 (2026-12-19)
+
+Install the 0.3.0 extension and server together: element refs changed format, and the server now adds the tab line below results. Read **Upgrading** below.
+
+### Reading pages
+
+- `read_page` shows open dialogs and the main content first, then the rest of the page under "Outside main:". Large navigation menus and sidebars are collapsed to one line with a ref to read them. `region: "all"` gives the old document order with nothing collapsed. Truncation notes list the section refs to read next.
+- `get_text` reads the main content by default (`role="main"` or `<main>`, otherwise the page without navigation, sidebars and trees). `region: "all"` reads everything and `ref` still reads one element.
+- `get_text` adds `grep` (a case-insensitive pattern with `context` lines around each match) and `near` (start at the first occurrence of a text). `grep` runs its own matcher for a documented regular-expression subset, never the browser's engine, so no pattern can backtrack or hang the page; back-references and lookaround are refused with a clear message.
+- Tables in `get_text` skip hidden text and empty rows, show image alt text once (also in `read_page` names), turn trend icons into ↑ or ↓ only from unambiguous labels, classes or `data-testid` (otherwise `[icon]`), separate a percent badge from the value with ` · ` whichever comes first (`↓40.3% · 89`) and read ARIA grids. Empty rows that load when scrolled into view are reported with the ref of the first one and a pointer to `extract_table`.
+
+### New tool: `extract_table`
+
+- Reads an HTML table or ARIA grid into JSON (`{ columns, rows, pages, complete }`) or CSV. Waits for delayed rows (`waitRows`, `timeout`), scrolls lazy rows into view and converts numbers only when unambiguous: `"1,234.5"` becomes `1234.5`, `"89 -40.3%"` and `"↓ 40.3% 89"` both become `{ "value": 89, "delta": "-40.3%" }`, empty cells become `null`, never `0`. Repeated or empty column names are made unique.
+- `pages: { next: "Next page", max: 5 }` clicks the named next-page button or link and waits for the table to change, until the control is disabled or missing or `max` pages were read. Scope, site and pause are checked again before each click; a missing table never leads to a click. An unchanged page stops the run, and pages that repeat earlier rows, also after a page load, are not added again. At `maxRows` or `pages.max` it only checks whether more is available. The result says when it is incomplete and why (`maxRows`, `pages.max`, too few rows, empty rows, `aria-rowcount` or `aria-rowindex` gaps, time, a pause). One call has at most 150 s and stops before the server's timeout.
+- CSV output neutralizes values a spreadsheet would run as formulas.
+
+### Waiting
+
+- `wait_for`: `text` and `textGone` with `selector` or `ref` count only inside the matching element. New `state: "inViewport"` (also not cut off by a scrolling panel), `minCount` (at least N matches) and `stableMs` (the matched elements hold with no changes inside them; updates next to them are ignored). Timeouts explain what was found instead, for example that the text appears only elsewhere.
+- `navigate` and `tab_open` take `waitFor` with the same fields, for pages that render after load. Errors after redirects or access checks are reported, and a single-page app's title is read again after the wait. Without `waitFor`, a title that is still the URL or "Loading" gets a short moment to settle. A late redirect, after the load or during the wait, is checked again before any title or URL is shown: a blocked site is reported without either.
+- `click`, `press_key` and `scroll` take an optional `waitFor` too.
+
+### Acting
+
+- `find` with role words and a name ("Apply button") requires the name to match, so unrelated buttons are not listed. With no match it lists unnamed controls in view with their refs and coordinates. Role-only searches ("checkbox", "menu item") still list that role.
+- `click` describes the control as it was before the click and reports what changed: checked, expanded, selected, renamed, disabled or enabled, or removed from the page.
+- An action whose page navigates away mid-call (for example Enter submitting a form) is reported as a navigation in Chrome too, instead of sometimes as "shows a browser error page".
+- `scroll` without a ref scrolls the main scroll container when the window itself does not scroll (apps with a scrolling panel), and reports the window and that container.
+- `screenshot` adds `clip` (a rectangle in CSS pixels; click coordinates still map correctly), `focus: false` (refuses instead of bringing a background tab forward) and `path` (see Security). Screenshot text reports the scroll position of the window and the main scroll container.
+
+### Refs
+
+- Refs now carry a short id of the page load: `k3fz.e12` instead of `e12`. A ref from an earlier load of the page or from another tab fails with a message that says so and how to get fresh refs.
+- In `batch`, `"$prev.0"` (or `"$prev.1"`, …) in a `ref` argument, including `fill_form` fields, uses a ref the previous step returned. Refs come from the extension's structured results, never from page text.
+
+### Batch output
+
+- Steps are separated by blank lines, also in clients that join text blocks. The tab line (`Tab 12: Title — URL`) appears when the tab or URL changes, not after every step, and never twice for `navigate` and `tab_open`, which name the tab themselves.
+- New `output`: `"all"` (default), `"last"` (the last step and any failures) or `"errors"` (failures only). Images are always kept, and failures, step numbers and stopping work as before.
+
+### Sessions and tabs
+
+- When an AI app's server process ends, the tabs that session opened go back to the user: they stay open, keep their "· done" group and can be used by other sessions. This also covers sessions that ended while the browser's background worker was asleep.
+- Sessions with the same app name get a short, stable id in tab groups, the popup, `tabs_list` and `browser_status` ("Claude Code · k3f9"). The on-page indicator keeps the plain app name.
+- `tabs_list` says what it leaves out and why: tabs of other agent sessions (by session), browser pages and tabs in popup or app windows. Private windows are never counted. With no websites open it suggests that the user may mean another browser or profile.
+
+### Security
+
+- `screenshot` is no longer annotated read-only, since `path` can write a file. `path` is handled only by the local MCP server, and only when the user sets `TRAP_IN_CHROME_SCREENSHOT_DIR`. It accepts a plain file name ending in `.png`, `.jpg` or `.jpeg`, never overwrites or follows links, checks that the data really is an image, writes with owner-only permissions and never sends the path to the browser.
+- No new browser permissions, no runtime dependencies. Access defaults, blocked sites, private windows, other sessions' tabs, pause and Stop, sensitive fields and capture safeguards are unchanged.
+
+### Upgrading
+
+- **Update the extension and the server together.** A 0.2 server with a 0.3 extension (or the reverse) shows no tab line or rejects new arguments.
+- **Refs:** read refs again after updating; old `e12`-style refs are refused with a hint. Tools and prompts that hard-code `e\d+` patterns need `[a-z0-9]{4}\.e\d+`.
+- **`get_text` and `read_page` start with the main content.** Pass `region: "all"` where you relied on navigation or sidebar text.
+- The tab line is now added by the server below the result, after a blank line, instead of by the extension.
+
 ## 0.2.0 (2026-12-18)
 
 Access defaults change in this release. Read **Upgrading** below.

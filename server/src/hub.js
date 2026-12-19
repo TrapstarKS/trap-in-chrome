@@ -199,11 +199,15 @@ export class Hub extends EventEmitter {
     });
   }
 
-  /** Sends a tool call to a browser on behalf of a session. */
+  /**
+   * Sends a tool call to a browser on behalf of a session. The browser learns how long the hub
+   * waits, so long tools (extract_table) stop before the caller has given up.
+   */
   async callBrowser({ browserId, session, name, args, timeoutMs = 95_000, waitMs = 4_000 }) {
     if (!browserId && this.browsers.size === 0 && waitMs > 0) await this.waitForBrowser(waitMs);
     const browser = this.resolveBrowser(browserId);
-    const result = await browser.request('tool', { session, name, args: args ?? {} }, timeoutMs);
+    const ms = clampTimeout(timeoutMs);
+    const result = await browser.request('tool', { session, name, args: args ?? {}, timeoutMs: ms }, ms);
     return { browserId: browser.id, browserLabel: browser.info.label, result };
   }
 
@@ -489,8 +493,11 @@ export function sanitizeSession(raw) {
   };
 }
 
-function clampTimeout(value) {
+/** The longest a single tool call may take, for local sessions and peers alike. */
+export const MAX_CALL_MS = 180_000;
+
+export function clampTimeout(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 95_000;
-  return Math.min(Math.max(n, 1_000), 180_000);
+  return Math.min(Math.max(n, 1_000), MAX_CALL_MS);
 }

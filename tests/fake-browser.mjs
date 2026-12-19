@@ -28,6 +28,9 @@ export function createFakeBrowser() {
   let nextWindow = 1;
   let focusedWindow = null;
   const log = { agent: [], scripts: [], created: [], removed: [], windowsCreated: [], updated: [], badges: new Map() };
+  // agent: optional (cmd, args, tab) => result, or undefined for the default.
+  // loaded: optional (tab) => void, called when a simulated load completes (late redirects).
+  const hooks = { agent: null, loaded: null };
 
   const clone = (v) => (v === undefined ? v : structuredClone(v));
   const pick = (store, keys) => {
@@ -52,6 +55,7 @@ export function createFakeBrowser() {
         if (!tabs.has(t.id)) return;
         t.status = 'complete';
         api.tabs.onUpdated.emit(t.id, { status: 'complete' }, tabView(t));
+        hooks.loaded?.(t);
       }, 5);
     }, 1);
   }
@@ -71,6 +75,8 @@ export function createFakeBrowser() {
       run(cmd, args = {}) {
         const t = tabs.get(tabId);
         log.agent.push({ tabId, cmd, args: clone(args) });
+        const hooked = hooks.agent?.(cmd, args, t);
+        if (hooked !== undefined) return hooked;
         if (cmd === 'snapshot') return { text: `Outline of ${t.url}` };
         if (cmd === 'text') return { text: `Text of ${t.url}` };
         if (cmd === 'find') return { text: 'Found 1 element' };
@@ -86,7 +92,7 @@ export function createFakeBrowser() {
   const api = {
     runtime: {
       id: 'test-extension',
-      getManifest: () => ({ version: '0.2.0' }),
+      getManifest: () => ({ version: '0.3.0' }),
       getURL: (p = '') => `chrome-extension://test-extension/${p}`,
       onMessage: event(),
       onInstalled: event(),
@@ -216,6 +222,7 @@ export function createFakeBrowser() {
   const fake = {
     api,
     log,
+    hooks,
     windows,
     tabs,
     local,

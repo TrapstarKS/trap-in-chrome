@@ -106,9 +106,23 @@ They cannot:
 - **Run code they supply.** There is no `evaluate` tool. The page agent is a fixed script that ships with the extension. It runs in the extension's isolated world, so page scripts cannot see or call it.
 - **Read cookies, storage or saved passwords.** The extension requests no `cookies`, `debugger`, `history`, `downloads`, `webRequest` or `nativeMessaging` permission.
 - **Type into recognized sensitive fields.** The page outline masks values in password inputs and fields marked with recognized payment or one-time code autocomplete attributes. The extension cannot detect every custom field.
-- **Use files.** File inputs are refused. Nothing on the server side reads or writes files except its own config.
+- **Use files.** File inputs are refused. The server reads and writes only its own config, plus screenshot files when the user opts in (below).
+- **Run expensive patterns.** `get_text` `grep` patterns never reach the browser's regular-expression engine, whose single match can backtrack for minutes and cannot be interrupted. The page agent parses a documented subset itself (no back-references or lookaround, at most 200 characters and 2000 states) and runs it as a state machine without backtracking: time grows with line length times pattern size, and the time limit is checked while matching, so a hostile or careless pattern cannot hang the page. Patterns are data: nothing in them is evaluated as code.
 - **Use the shell.** The server runs no commands.
 - **Act unseen.** The tab in use carries an "AI" badge and the on-page indicator with the app's name. Tabs the agent opens also join a tab group with that name.
+
+## Screenshot files
+
+`screenshot` can save the image to disk only when the user sets `TRAP_IN_CHROME_SCREENSHOT_DIR` in the MCP server's environment. Without it, `path` is refused before anything is captured.
+
+- The agent passes a plain file name, such as `checkout.png`. Folders, `..`, absolute paths, control characters and reserved device names are refused; only `.png`, `.jpg` and `.jpeg` are accepted, and the format must match.
+- The server resolves the configured folder, refuses names that already exist (files or links), and creates the file with exclusive-create and no-follow flags and owner-only permissions (`0600`). It never overwrites.
+- The image data must decode to a PNG or JPEG of the expected format and stay under 25 MB.
+- The path never reaches the browser: the server removes it from the arguments before forwarding the call.
+
+## Sessions and tabs
+
+Each MCP server process is one agent session. When a process ends, the hub tells the browser, and the tabs that session opened go back to the user: they stay open, keep their group (marked "· done") and are never closed. If the browser missed the notice (for example, its background worker was asleep), it releases tabs of a session that has been missing from the hub's list for a minute, and on startup it releases tabs of sessions stored as ended. Live sessions never see or use each other's tabs; `tabs_list` only counts them.
 
 ## Prompt injection
 
@@ -126,6 +140,7 @@ They cannot make an agent's choices safe on a site it may use. With full access,
 - The extension permission "read and change all your data on all websites" is broad. The browser shows it at install time. Trap in Chrome enforces its own access settings on top of it, but the permission itself is what the browser grants.
 - The pairing code is visible to the AI app, because the app is the channel that shows it to you. A compromised AI app is a compromised agent in any case.
 - Loopback traffic is not encrypted. Use this on a computer you trust.
+- Element refs carry an id of the page load, so a ref from another tab or an earlier load is refused rather than acting on a different element. Refs are not secrets.
 - A client can forward page content to its model provider. Screenshots contain visible pixels, including any exposed codes, personal details and embedded frames. They do not redact sensitive data. With full access, tab listings include the titles and URLs of your regular tabs (but not blocked ones).
 - Pausing blocks new commands, dismisses pending site requests and aborts in-page waits. It cannot undo an action already sent to a page.
 - The indicator is drawn by the page agent inside the page. A page could cover it with its own overlay. The toolbar badge and the popup's session list are the trusted view.

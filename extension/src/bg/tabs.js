@@ -140,7 +140,8 @@ export async function groupTab(state, session, tabId) {
       }
     }
     const groupId = await ext.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
-    await ext.tabGroups.update(groupId, { title: state.groupTitle(session), color: 'orange', collapsed: false });
+    session.shownTitle = state.groupTitle(session);
+    await ext.tabGroups.update(groupId, { title: session.shownTitle, color: 'orange', collapsed: false });
     session.groupId = groupId;
     state.save();
   } catch {
@@ -162,22 +163,44 @@ async function targetWindow(state, session, placement) {
   return all.find((w) => !w.incognito)?.id ?? null;
 }
 
+/**
+ * Agent tabs being created right now. Some browsers (Opera) give a tab created by an extension
+ * the active tab as its opener; tabs.onCreated waits for these so it does not hand the new tab
+ * to the session that owns the opener.
+ */
+const creating = new Set();
+
+/** Resolves when every agent tab being created has been given to its session. */
+export function agentTabsCreated() {
+  return Promise.all([...creating]);
+}
+
 /** Opens a tab owned by the session and makes it current. */
 export async function openAgentTab(state, session, url, { background = false, placement = 'current', openerTabId } = {}) {
+  let done;
+  const registered = new Promise((resolve) => {
+    done = resolve;
+  });
+  creating.add(registered);
   let tab;
-  const windowId = await targetWindow(state, session, placement);
-  if (windowId == null) {
-    const win = await ext.windows.create({ url, focused: !background, type: 'normal' });
-    tab = win.tabs?.[0] ?? (await ext.tabs.query({ windowId: win.id }))[0];
-    if (placement === 'window') {
-      session.windowId = win.id;
+  try {
+    const windowId = await targetWindow(state, session, placement);
+    if (windowId == null) {
+      const win = await ext.windows.create({ url, focused: !background, type: 'normal' });
+      tab = win.tabs?.[0] ?? (await ext.tabs.query({ windowId: win.id }))[0];
+      if (placement === 'window') {
+        session.windowId = win.id;
+      }
+    } else {
+      const props = { windowId, url, active: !background };
+      if (openerTabId != null) props.openerTabId = openerTabId;
+      tab = await ext.tabs.create(props);
     }
-  } else {
-    const props = { windowId, url, active: !background };
-    if (openerTabId != null) props.openerTabId = openerTabId;
-    tab = await ext.tabs.create(props);
+    state.addTab(session, tab.id);
+  } finally {
+    creating.delete(registered);
+    done();
   }
-  state.addTab(session, tab.id);
   await groupTab(state, session, tab.id);
   return tab;
 }
@@ -202,9 +225,39 @@ export function tabLine(tab, { current, scope, site = 'allowed', windowLabel = '
   return `${head} ${title} — ${tab.url || tab.pendingUrl || 'about:blank'}${tag}`;
 }
 
-export function footer(tab) {
-  if (!tab) return '';
-  return `\n\nTab ${tab.id}: ${(tab.title || '(untitled)').slice(0, 80)} — ${tab.url || tab.pendingUrl || ''}`;
+/** Tab details for the server, which adds them below results once per tab or URL change. */
+export function tabMeta(tab) {
+  return { id: tab.id, title: String(tab.title || '').slice(0, 200), url: tab.url || tab.pendingUrl || '' };
+}
+
+/**
+ * True when a title is not the page's own yet: empty, "Loading…" or "Untitled", or just the
+ * URL or host that browsers show before a page sets its title.
+ */
+export function titleLooksUnready(title, url) {
+  const t = String(title ?? '').trim();
+  if (!t) return true;
+  if (/^(loading|untitled|new tab)(\s*(…|\.\.\.))?$/i.test(t)) return true;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const bare = (s) => s.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase();
+  const title2 = bare(t);
+  return title2 === bare(u.href) || title2 === u.host.toLowerCase() || title2 === bare(`${u.host}${u.pathname}`);
+}
+
+/** Gives a page that just loaded a moment to set its real title (single-page apps set it late). */
+export async function settleTitle(tabId, capMs = 1500) {
+  let tab = await ext.tabs.get(tabId).catch(() => null);
+  const end = Date.now() + capMs;
+  while (tab && titleLooksUnready(tab.title, tab.url) && Date.now() < end) {
+    await sleep(100);
+    tab = await ext.tabs.get(tabId).catch(() => null);
+  }
+  return tab;
 }
 
 export async function getTab(tabId) {

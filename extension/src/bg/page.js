@@ -14,10 +14,12 @@ function friendly(err, tabId) {
     return new ToolError(`The browser does not allow extensions to access tab ${tabId} (${msg}). If site access was turned off for Trap in Chrome in the browser's extension settings, ask the user to allow it.`);
   }
   if (/No tab with id|Invalid tab ID/i.test(msg)) return new ToolError(`Tab ${tabId} no longer exists. Call tabs_list.`);
-  if (/error page|Frame with ID 0/i.test(msg)) return new ToolError(`Tab ${tabId} shows a browser error page. Navigate to a working URL.`);
+  // "Frame with ID 0 was removed." means the page navigated during the call; check it before
+  // "Frame with ID 0 is showing error page", which also starts with the frame id.
   if (/unloaded|Frame .* removed|navigated|was removed|destroyed/i.test(msg)) {
     return new ToolError('The page navigated while the action ran. Read the page again.', 'NAVIGATED');
   }
+  if (/error page/i.test(msg)) return new ToolError(`Tab ${tabId} shows a browser error page. Navigate to a working URL.`);
   return err instanceof ToolError ? err : new ToolError(msg);
 }
 

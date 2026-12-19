@@ -1,11 +1,21 @@
 import { ext, sleep, ToolError } from '../lib/ext.js';
 import { activityText, displayOrigin, isRegularTab, isWebUrl, normalizeUrl, originOf, PolicyError, siteDecision } from '../lib/policy.js';
+import { rowsToObjects, toCsv, toJson, uniqueColumns } from '../lib/table.js';
 import { captureTab, forgetGeometry, toCssPoint } from './capture.js';
 import { runInPage } from './page.js';
 import { getSettings } from './store.js';
-import { footer, getTab, groupTab, openAgentTab, tabLine, waitForComplete, waitForNavigation, watchActivity } from './tabs.js';
+import { getTab, groupTab, openAgentTab, settleTitle, tabLine, tabMeta, waitForComplete, waitForNavigation, watchActivity } from './tabs.js';
 
 const MAX_LISTED_TABS = 100;
+/**
+ * Total time extract_table may spend, all pages included. It stays below the server's wait for
+ * one tool call (see server/src/tools.js timeoutFor), so pagination never runs on after the
+ * server gave up.
+ */
+export const EXTRACT_BUDGET_MS = 150_000;
+const EXTRACT_MAX_CHARS = 3_000_000;
+const MAX_DOC_TAGS = 500;
+const REF_TAG = /^\[?(?:ref=)?([a-z0-9]{4})\.e\d+\]?$/;
 
 /** One-line summary of the access the user's settings give agents. */
 export function accessSummary(settings) {
@@ -14,8 +24,16 @@ export function accessSummary(settings) {
   return `Access (set by the user): ${tabs}; ${sites}.`;
 }
 
+const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+const clamp = (value, min, max, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : fallback;
+};
+
 /** Implements every browser tool for one agent session. */
-export function createTools({ state, sites, activity }) {
+export function createTools({ state, sites, activity, isPaused = () => false }) {
+  const docTags = new Map(); // page-load tag of refs -> tab id
+
   const url = (input) => {
     try {
       return normalizeUrl(input);
@@ -32,8 +50,8 @@ export function createTools({ state, sites, activity }) {
 
   /**
    * How this session may use a tab: 'agent' (it opened the tab), 'shared' (the user shared it),
-   * 'user' (a regular tab, with tab access set to all tabs) or null. Tabs another agent session
-   * opened stay with that session. `win` may be passed when already known.
+   * 'user' (a regular tab, with tab access set to all tabs) or null. Tabs another live agent
+   * session opened stay with that session. `win` may be passed when already known.
    */
   async function scopeOf(session, tab, settings, win) {
     if (!isRegularTab(tab, win === undefined ? await windowOf(tab.windowId) : win)) return null;
@@ -55,7 +73,7 @@ export function createTools({ state, sites, activity }) {
   /** Explains why a tab is out of scope. */
   async function outOfScope(session, tab, settings) {
     const owner = state.ownerOf(tab.id);
-    if (owner && owner.id !== session.id) return new ToolError(`Tab ${tab.id} belongs to another agent session (${owner.label}). Use your own tabs; call tabs_list.`);
+    if (owner && owner.id !== session.id) return new ToolError(`Tab ${tab.id} belongs to another agent session (${state.displayLabel(owner)}). Use your own tabs; call tabs_list.`);
     if (settings.tabScope !== 'all') {
       return new ToolError(
         `Tab ${tab.id} is not available to this session: the user limited agents to tabs they open and tabs the user shares. Use tab_open, or ask the user to share the tab from the Trap in Chrome popup.`,
@@ -153,8 +171,36 @@ export function createTools({ state, sites, activity }) {
     return tab;
   }
 
-  const page = (tab, session, ctx, cmd, args, timeoutMs) =>
-    runInPage(tab, cmd, { ...args, indicator: { client: session.label, action: ctx.text } }, timeoutMs);
+  function rememberDoc(tag, tabId) {
+    if (typeof tag !== 'string' || !/^[a-z0-9]{4}$/.test(tag)) return;
+    docTags.delete(tag);
+    docTags.set(tag, tabId);
+    if (docTags.size > MAX_DOC_TAGS) docTags.delete(docTags.keys().next().value);
+  }
+
+  /** Refs carry the tag of the page load that made them; catch refs from another tab early. */
+  async function checkRefs(session, tab, refs) {
+    for (const ref of refs) {
+      const tag = REF_TAG.exec(String(ref ?? '').trim())?.[1];
+      const owner = tag ? docTags.get(tag) : undefined;
+      if (owner == null || owner === tab.id) continue;
+      const other = await ext.tabs.get(owner).catch(() => null);
+      const usable = other && (await scopeOf(session, other, await getSettings()));
+      throw new ToolError(
+        usable
+          ? `Ref ${ref} is from tab ${owner}, not tab ${tab.id}. Pass tabId ${owner}, or call find or read_page on tab ${tab.id} for its refs.`
+          : `Ref ${ref} is from another tab. Call find or read_page on tab ${tab.id} for its refs.`,
+      );
+    }
+  }
+
+  async function page(tab, session, ctx, cmd, args, timeoutMs) {
+    const refs = [args.ref, ...(Array.isArray(args.fields) ? args.fields.map((f) => f?.ref) : [])].filter(Boolean);
+    if (refs.length) await checkRefs(session, tab, refs);
+    const result = await runInPage(tab, cmd, { ...args, indicator: { client: session.label, action: ctx.text } }, timeoutMs);
+    if (result?.doc) rememberDoc(result.doc, tab.id);
+    return result;
+  }
 
   async function reportNavigation(session, ctx, tabId, seen, before) {
     const parts = [];
@@ -217,15 +263,26 @@ export function createTools({ state, sites, activity }) {
     return { text: `${result.text}${extra}${await reportNavigation(session, ctx, tab.id, seen, tab)}` };
   }
 
+  /**
+   * Adds the adopted-tab note and structured tab details. The server prints the details below
+   * the result, once per tab or URL change in a batch; they are never parsed from page text.
+   */
   async function withFooter(session, ctx, result, tabId) {
     const tab = await ext.tabs.get(tabId ?? session.currentTabId).catch(() => null);
     const note = ctx.adopted && tab ? `\n\n(No tab was selected, so this used the user's active tab ${tab.id}; it is now your current tab.)` : '';
-    const details = tab && (await sites.decision(tab.url)) === 'allowed' ? footer(tab) : '';
-    return { ...result, text: `${result.text}${note}${details}` };
+    const out = { ...result, text: `${result.text}${note}` };
+    delete out.doc;
+    if (!out.tabShown && tab && (await sites.decision(tab.url)) === 'allowed') out.tab = tabMeta(tab);
+    return out;
+  }
+
+  function loadedText(tab, timedOut) {
+    const head = timedOut ? `Still loading ${tab.url} in tab ${tab.id} after 25 s.` : `Loaded ${tab.url} in tab ${tab.id}.`;
+    return `${head} Title: ${JSON.stringify(tab.title || '')}.`;
   }
 
   async function finishNavigation(session, tabId, timedOut) {
-    const tab = await getTab(tabId);
+    let tab = await getTab(tabId);
     if (!isWebUrl(tab.url)) return { text: 'The destination is not a website.', isError: true };
     try {
       await sites.ensureAllowed(session, tab.url);
@@ -233,8 +290,64 @@ export function createTools({ state, sites, activity }) {
       const blocked = (await sites.decision(tab.url)) === 'blocked';
       return { text: blocked ? 'The destination is blocked.' : err.message, isError: true };
     }
-    const text = timedOut ? `Still loading ${tab.url} after 25 s.` : `Loaded ${tab.url}.`;
-    return { text: `${text} Title: ${JSON.stringify(tab.title || '')}.${footer(tab)}` };
+    if (!timedOut) tab = (await settleTitle(tabId)) ?? tab;
+    // The page may have redirected while its title settled.
+    const again = await recheckTab(session, tabId);
+    if (again.problem) return again.problem;
+    tab = again.tab;
+    return { text: loadedText(tab, timedOut), tab: tabMeta(tab), tabShown: true };
+  }
+
+  /**
+   * Looks at a tab again after waiting on it, before its title or URL is reported: a page can
+   * redirect late, to a blocked site or out of the session's scope. Never asks the user; a site
+   * that needs approval is reported without its address, and the next page tool asks.
+   * Returns { tab } or { problem } (a result without the new title or URL).
+   */
+  async function recheckTab(session, tabId) {
+    const tab = await ext.tabs.get(tabId).catch(() => null);
+    if (!tab) return { problem: { text: `Tab ${tabId} was closed.`, isError: true } };
+    const settings = await getSettings();
+    if (!(await scopeOf(session, tab, settings))) return { problem: { text: `Tab ${tabId} is no longer available to this session.`, isError: true } };
+    if (!isWebUrl(tab.url)) return { problem: { text: 'The page then left the web: the tab no longer shows an http(s) page.', isError: true } };
+    const decision = await sites.decision(tab.url);
+    if (decision === 'allowed') return { tab };
+    if (decision === 'ask') {
+      return { problem: { text: `The page in tab ${tabId} then redirected to another site, which needs the user's approval; the next page tool will ask for it.` } };
+    }
+    return { problem: { text: 'The page then redirected to a blocked site.', isError: true } };
+  }
+
+  function waitArgs(cond) {
+    if (!cond || typeof cond !== 'object') return null;
+    if (!cond.text && !cond.textGone && !cond.selector) throw new ToolError('waitFor needs text, textGone or selector.');
+    const { text, textGone, selector, state: s, minCount, stableMs, timeout } = cond;
+    return { text, textGone, selector, state: s, minCount, stableMs, timeout };
+  }
+
+  /** After a navigation that loaded, waits for content on the new page and rereads its title. */
+  async function navigationWait(session, ctx, tabId, result, cond) {
+    if (!cond || result.isError || !result.tab) return result;
+    try {
+      const w = await tools.wait_for(session, { ...cond, tabId }, ctx);
+      // The wait can outlast a late redirect: check the tab before reporting its title.
+      const again = await recheckTab(session, tabId);
+      if (again.problem) return { ...again.problem, isError: true, text: `The page loaded and waitFor held. ${again.problem.text}` };
+      return { text: `${loadedText(again.tab, false)} ${w.text}`, tab: tabMeta(again.tab), tabShown: true, refs: w.refs };
+    } catch (err) {
+      return { ...result, isError: true, text: `${result.text} The page loaded, but waitFor failed: ${err.message}` };
+    }
+  }
+
+  /** Optional wait after an action, on the session's current tab (it may be a new tab). */
+  async function afterAction(session, ctx, result, cond) {
+    if (!cond) return result;
+    try {
+      const w = await tools.wait_for(session, cond, ctx);
+      return { text: `${result.text} ${w.text}`, refs: w.refs };
+    } catch (err) {
+      return { isError: true, text: `${result.text} Then waitFor failed: ${err.message}` };
+    }
   }
 
   /** Shows "Loading …" on the page a navigation leaves, when the agent may use that page. */
@@ -243,31 +356,83 @@ export function createTools({ state, sites, activity }) {
     await begin(session, tab, ctx, { show });
   }
 
-  /** Tabs this session may use, as [{ tab, scope }] in window and tab order. */
+  /**
+   * Tabs this session may use, as [{ tab, scope }] in window and tab order, and how many other
+   * tabs were left out and why. Private windows are never counted.
+   */
   async function listedTabs(session, settings) {
     const out = [];
-    if (settings.tabScope !== 'all') {
-      const ids = [...new Set([...(state.sessions[session.id]?.tabIds ?? []), ...state.shared])];
-      for (const id of ids) {
-        const tab = await ext.tabs.get(id).catch(() => null);
-        if (!tab) state.removeTab(id);
-        else if (await scopeOf(session, tab, settings)) out.push({ tab, scope: state.scopeOf(session.id, id) });
-      }
-      return out;
-    }
+    const hidden = { others: new Map(), browserPages: 0, otherWindows: 0, notShared: 0, webTabs: 0 };
     const windows = new Map();
     for (const win of await ext.windows.getAll({ windowTypes: ['normal'] })) {
       windows.set(win.id, { type: win.type ?? 'normal', incognito: Boolean(win.incognito) });
     }
     for (const tab of await ext.tabs.query({})) {
-      const scope = await scopeOf(session, tab, settings, windows.get(tab.windowId) ?? null);
-      if (!scope) continue;
+      const win = windows.get(tab.windowId) ?? null;
+      if (tab.incognito || win?.incognito) continue;
+      const scope = await scopeOf(session, tab, settings, win);
+      if (!scope) {
+        if (!win) {
+          hidden.otherWindows++;
+          continue;
+        }
+        const owner = state.ownerOf(tab.id);
+        if (owner && owner.id !== session.id) {
+          const label = state.displayLabel(owner);
+          hidden.others.set(label, (hidden.others.get(label) ?? 0) + 1);
+        } else if (isWebUrl(tab.url)) {
+          hidden.notShared++;
+          hidden.webTabs++;
+        }
+        continue;
+      }
+      if (isWebUrl(tab.url)) hidden.webTabs++;
       // The user's browser pages (new tab, settings) are not listed; agent tabs always are.
-      if (scope === 'user' && !isWebUrl(tab.url)) continue;
+      if (scope === 'user' && !isWebUrl(tab.url)) {
+        hidden.browserPages++;
+        continue;
+      }
       out.push({ tab, scope });
     }
     out.sort((a, b) => a.tab.windowId - b.tab.windowId || a.tab.index - b.tab.index);
-    return out;
+    return { listed: out, hidden };
+  }
+
+  function hiddenSummary(hidden, settings) {
+    const parts = [];
+    const others = [...hidden.others.values()].reduce((a, b) => a + b, 0);
+    if (others) parts.push(`${plural(others, 'tab')} of other agent sessions (${[...hidden.others].map(([label, n]) => `${label}: ${n}`).join(', ')})`);
+    if (settings.tabScope !== 'all' && hidden.notShared) parts.push(`${plural(hidden.notShared, "of the user's tabs", "of the user's tabs")} that the user has not shared`);
+    if (hidden.browserPages) parts.push(`${plural(hidden.browserPages, 'browser page')} (new tab, settings and similar)`);
+    if (hidden.otherWindows) parts.push(`${plural(hidden.otherWindows, 'tab')} in popup or app windows`);
+    return parts.length ? `Not listed: ${parts.join('; ')}.` : '';
+  }
+
+  async function nextPage(session, ctx, tab, locate, name, timeoutMs) {
+    const watcher = watchActivity(tab.id);
+    let r;
+    try {
+      const call = page(tab, session, ctx, 'tableNext', { ...locate, next: name });
+      call.catch(() => {});
+      const navigated = watcher.loadingStarted.then(() => sleep(300)).then(() => ({ clicked: true }));
+      r = await Promise.race([call, navigated]);
+    } catch (err) {
+      if (err.code !== 'NAVIGATED') {
+        watcher.stop();
+        throw err;
+      }
+      r = { clicked: true };
+    }
+    if (!r.clicked) {
+      watcher.stop();
+      return r;
+    }
+    const seen = await watcher.settle(300);
+    if (seen.loading) {
+      await waitForComplete(tab.id, Math.max(1000, Math.min(25_000, timeoutMs)));
+      return { ...r, navigated: true };
+    }
+    return r;
   }
 
   const tools = {
@@ -277,14 +442,19 @@ export function createTools({ state, sites, activity }) {
 
     async tabs_list(session, args = {}) {
       const settings = await getSettings();
-      const listed = await listedTabs(session, settings);
+      const { listed, hidden } = await listedTabs(session, settings);
       const windowIds = [...new Set(listed.map(({ tab }) => tab.windowId))];
       const query = String(args.query ?? '').trim().toLowerCase();
       const lines = [];
       let matched = 0;
+      let candidates = 0;
       for (const { tab, scope } of listed) {
         const site = siteDecision(tab.url, settings, state.grants);
-        if (site === 'unsupported' && !(scope === 'agent' && tab.url === 'about:blank')) continue;
+        if (site === 'unsupported' && !(scope === 'agent' && tab.url === 'about:blank')) {
+          hidden.browserPages++;
+          continue;
+        }
+        candidates++;
         if (query) {
           // Match only what the line shows: nothing but the origin of a site that awaits approval.
           const visible = site === 'allowed' ? `${tab.title ?? ''} ${tab.url ?? ''}` : site === 'ask' ? displayOrigin(originOf(tab.url)) : '';
@@ -296,24 +466,35 @@ export function createTools({ state, sites, activity }) {
         lines.push(tabLine(tab, { current: tab.id === session.currentTabId, scope, site, windowLabel }));
       }
       const header = accessSummary(settings);
+      const who = state.displayLabel(session);
+      const notListed = query ? '' : hiddenSummary(hidden, settings);
       if (!lines.length) {
-        if (query) return { text: `${header}\nNo tabs match "${args.query}".` };
-        return { text: `${header}\nNo tabs for ${session.label} yet. Use tab_open or navigate.` };
+        if (query) return { text: `${header}\nNo tabs match "${args.query}" (${plural(candidates, 'listed tab')} searched).` };
+        const parts = [`${header}`, `No tabs for ${who} yet. Use tab_open or navigate.`];
+        if (notListed) parts.push(notListed);
+        if (settings.tabScope === 'all' && !hidden.webTabs) {
+          parts.push(
+            'This browser profile has no websites open in regular windows. If the user meant tabs in another browser or browser profile, Trap in Chrome has to be installed and paired there; browser_status lists the connected browsers.',
+          );
+        }
+        return { text: parts.join('\n') };
       }
       const more = matched > lines.length ? `\n… and ${matched - lines.length} more. Pass query to filter by title or URL.` : '';
+      const filtered = query ? `\n${plural(matched, 'tab')} of ${candidates} match "${args.query}".` : '';
       const hint = session.currentTabId == null && settings.tabScope === 'all' ? '\nNo current tab: reading tools use the tab in front; pass tabId or call tab_select to pick another.' : '';
-      return { text: `${header}\nTabs for ${session.label} (* = current):\n${lines.join('\n')}${more}${hint}` };
+      return { text: `${header}\nTabs for ${who} (* = current):\n${lines.join('\n')}${more}${filtered}${notListed ? `\n${notListed}` : ''}${hint}` };
     },
 
     async tab_open(session, args, ctx) {
       const target = args.url ? url(args.url) : 'about:blank';
+      const cond = args.url ? waitArgs(args.waitFor) : null;
       if (args.url) await sites.ensureAllowed(session, target);
       const placement = (await getSettings()).tabPlacement;
       const tab = await openAgentTab(state, session, target, { background: args.background === true, placement });
       touch(ctx, tab.id);
       if (!args.url) return { text: `Opened empty tab ${tab.id}; it is now the current tab. Use navigate to load a page.` };
       const { timedOut } = await waitForComplete(tab.id, 25_000, { expectWeb: true });
-      const r = await finishNavigation(session, tab.id, timedOut);
+      const r = await navigationWait(session, ctx, tab.id, await finishNavigation(session, tab.id, timedOut), cond);
       return { ...r, text: `Opened tab ${tab.id}. ${r.text}` };
     },
 
@@ -375,6 +556,7 @@ export function createTools({ state, sites, activity }) {
 
     async navigate(session, args, ctx) {
       if (!args.url && !args.action) throw new ToolError('Pass url, or action back, forward or reload.');
+      const cond = waitArgs(args.waitFor);
       const settings = await getSettings();
       let tabId = args.tabId ?? session.currentTabId;
       let tab = tabId != null ? await ext.tabs.get(tabId).catch(() => null) : null;
@@ -410,14 +592,14 @@ export function createTools({ state, sites, activity }) {
           const { timedOut } = await nav.promise;
           if (timedOut) throw new ToolError(`There is no page to go ${args.action} to.`);
           forgetGeometry(tabId);
-          return finishNavigation(session, tabId, false);
+          return navigationWait(session, ctx, tabId, await finishNavigation(session, tabId, false), cond);
         }
         const { timedOut } = await nav.promise;
         forgetGeometry(tabId);
-        return finishNavigation(session, tabId, timedOut);
+        return navigationWait(session, ctx, tabId, await finishNavigation(session, tabId, timedOut), cond);
       }
       const target = url(args.url);
-      if (tabId == null) return tools.tab_open(session, { url: target }, ctx);
+      if (tabId == null) return tools.tab_open(session, { url: target, waitFor: args.waitFor }, ctx);
       await sites.ensureAllowed(session, target);
       await beginNavigation(session, tab, ctx);
       const nav = waitForNavigation(tabId);
@@ -426,12 +608,12 @@ export function createTools({ state, sites, activity }) {
       session.currentTabId = tabId;
       state.save();
       forgetGeometry(tabId);
-      return finishNavigation(session, tabId, timedOut);
+      return navigationWait(session, ctx, tabId, await finishNavigation(session, tabId, timedOut), cond);
     },
 
     async read_page(session, args, ctx) {
       const tab = await pageTab(session, args, ctx, { fallback: true });
-      const r = await page(tab, session, ctx, 'snapshot', { ref: args.ref, filter: args.filter, maxChars: args.maxChars ?? 20_000 }, 20_000);
+      const r = await page(tab, session, ctx, 'snapshot', { ref: args.ref, filter: args.filter, region: args.region, maxChars: args.maxChars ?? 20_000 }, 20_000);
       return withFooter(session, ctx, r, tab.id);
     },
 
@@ -443,15 +625,183 @@ export function createTools({ state, sites, activity }) {
 
     async get_text(session, args, ctx) {
       const tab = await pageTab(session, args, ctx, { fallback: true });
-      const r = await page(tab, session, ctx, 'text', { ref: args.ref, links: args.links, offset: args.offset ?? 0, maxChars: args.maxChars ?? 15_000 }, 20_000);
+      const r = await page(
+        tab,
+        session,
+        ctx,
+        'text',
+        { ref: args.ref, region: args.region, links: args.links, offset: args.offset ?? 0, maxChars: args.maxChars ?? 15_000, grep: args.grep, context: args.context ?? 0, near: args.near },
+        20_000,
+      );
       return withFooter(session, ctx, r, tab.id);
+    },
+
+    async extract_table(session, args, ctx) {
+      const started = Date.now();
+      // At most EXTRACT_BUDGET_MS, and never past the time the server waits for this call.
+      const deadline = Math.min(started + EXTRACT_BUDGET_MS, ctx.deadline ?? Infinity);
+      const outOfTime = (p) => `Stopped after page ${p}: the time for this call (${Math.round((deadline - started) / 1000)} s) ran out.`;
+      let tab = await pageTab(session, args, ctx, { fallback: true });
+      const maxRows = Math.floor(clamp(args.maxRows, 1, 5000, 500));
+      const timeout = clamp(args.timeout, 0.5, 60, 15);
+      const waitRows = Math.floor(clamp(args.waitRows, 0, 5000, 1));
+      const nextName = typeof args.pages?.next === 'string' && args.pages.next.trim() ? args.pages.next.trim() : null;
+      const maxPages = nextName ? Math.floor(clamp(args.pages.max, 1, 50, 5)) : 1;
+      const locate = { selector: args.selector, ref: args.ref, index: args.index ?? 0 };
+      const notes = [];
+      const rows = [];
+      let columns = null;
+      let pages = 0;
+      let complete = true;
+      let lang = '';
+      let label = 'Table';
+      let tableRef = null;
+      let previous = null; // signature of the last page read
+      const seen = new Map(); // page signature -> page number, to catch pages that repeat
+      let chars = 0;
+      const stop = (note) => {
+        if (note) notes.push(note);
+        complete = false;
+      };
+      const remaining = () => deadline - Date.now();
+      /** Is the tab still ours, on an allowed site, and are agents still running? */
+      const stillAllowed = async (p) => {
+        if (isPaused()) {
+          stop(`Stopped after page ${p}: the user paused agents.`);
+          return false;
+        }
+        try {
+          tab = await pageTab(session, { tabId: tab.id }, ctx);
+          return true;
+        } catch (err) {
+          stop(`Stopped after page ${p}: ${err.message}`);
+          return false;
+        }
+      };
+      for (let p = 1; p <= maxPages; p++) {
+        if (isPaused()) {
+          stop('Stopped: the user paused agents.');
+          break;
+        }
+        if (p > 1 && remaining() < 1500) {
+          stop(outOfTime(p - 1));
+          break;
+        }
+        const wait = Math.max(0.5, Math.min(timeout, (remaining() - 1000) / 1000));
+        const r = await page(
+          tab,
+          session,
+          ctx,
+          'table',
+          { ...locate, scrollIntoView: args.scrollIntoView !== false, waitRows, timeout: wait, changedFrom: p > 1 ? previous : null, limit: maxRows - rows.length + 1 },
+          wait * 1000 + 20_000,
+        );
+        const t = r.table;
+        if (p > 1 && t.unchanged) {
+          stop(`The table did not change within ${Math.round(wait * 10) / 10} s after clicking ${JSON.stringify(nextName)} on page ${p - 1}; stopped there.`);
+          break;
+        }
+        if (p > 1 && seen.has(t.signature)) {
+          stop(`Page ${p} shows the same rows as page ${seen.get(t.signature)} (the pages wrapped around, or the site ignored the click); it was not added again.`);
+          break;
+        }
+        seen.set(t.signature, p);
+        previous = t.signature;
+        pages = p;
+        label = t.label;
+        tableRef = t.ref;
+        lang ||= t.lang;
+        if (!columns) {
+          columns = uniqueColumns(t.columns);
+        } else if (t.columns.join('\u0001') !== columns.slice(0, t.columns.length).join('\u0001')) {
+          notes.push(`Page ${p} has different column names; its cells follow the first page's columns.`);
+        }
+        const width = Math.max(0, ...t.rows.map((row) => row.length));
+        if (width > columns.length) columns = uniqueColumns([...columns, ...Array.from({ length: width - columns.length }, () => '')]);
+        if (t.wide) stop('The table has more than 200 columns; only the first 200 were read.');
+        if (t.virtual?.advertised && t.virtual.advertised > t.virtual.present) {
+          stop(
+            `The grid says it has ${t.virtual.advertised} rows (aria-rowcount), but only ${t.virtual.present} are in the page: it renders rows as it scrolls. Filter it, or scroll it with its ref and extract again.`,
+          );
+        } else if (t.virtual?.gaps || t.virtual?.skippedBefore) {
+          stop('Row numbers in the grid skip (aria-rowindex): rows in between are not in the page, so this page is partial.');
+        }
+        if (t.empty) {
+          stop(`${plural(t.empty, 'row')} on page ${p} stayed empty${args.scrollIntoView === false ? ' (pass scrollIntoView true to load lazy rows)' : ' (still loading when the timeout ended)'}; first: ref ${t.emptyRef}.`);
+        }
+        if (!t.rows.length) {
+          if (waitRows > 0) stop(p === 1 ? `The table had no data rows after ${Math.round(wait * 10) / 10} s.` : `Page ${p} had no data rows after ${Math.round(wait * 10) / 10} s.`);
+          else notes.push(p === 1 ? 'The table has no data rows.' : `Page ${p} has no data rows.`);
+        } else if (t.short) {
+          stop(`Page ${p} had ${plural(t.rows.length, 'row')} when the timeout ended; waitRows asked for ${waitRows}.`);
+        }
+        const room = maxRows - rows.length;
+        const add = t.rows.slice(0, room);
+        rows.push(...add);
+        chars += add.reduce((n, row) => n + row.reduce((m, c) => m + c.length + 1, 0), 0);
+        if (t.rows.length > room) {
+          stop(`Stopped at maxRows ${maxRows}; the table has more rows.`);
+          break;
+        }
+        if (chars > EXTRACT_MAX_CHARS) {
+          stop(`Stopped after page ${p}: about ${Math.round(chars / 1e6)} MB of text were read. Pass a smaller maxRows or a narrower selector.`);
+          break;
+        }
+        if (t.more) {
+          stop(`Page ${p} has more rows than could be read at once; pass a smaller maxRows or a narrower selector.`);
+          break;
+        }
+        if (!nextName) break;
+        // At maxRows or pages.max: only look whether there is more, never click.
+        if (rows.length >= maxRows || p === maxPages) {
+          const probe = await page(tab, session, ctx, 'tableNext', { ...locate, next: nextName, probe: true }).catch(() => null);
+          if (probe?.enabled) stop(rows.length >= maxRows ? `Stopped at maxRows ${maxRows}; ${JSON.stringify(nextName)} is still enabled, so there may be more pages.` : `Stopped after pages.max ${maxPages}; ${JSON.stringify(nextName)} is still enabled.`);
+          break;
+        }
+        if (remaining() < 1500) {
+          stop(outOfTime(p));
+          break;
+        }
+        if (!(await stillAllowed(p))) break;
+        const step = await nextPage(session, ctx, tab, locate, nextName, remaining());
+        if (step.noTable) {
+          stop(`The table was gone before clicking ${JSON.stringify(nextName)}; stopped after page ${p}.`);
+          break;
+        }
+        if (step.missing) {
+          if (p === 1) stop(`No button or link named ${JSON.stringify(nextName)} was found, so only one page was read.`);
+          break;
+        }
+        if (step.disabled) break; // the last page
+        if (step.openUrl) {
+          stop(`${JSON.stringify(nextName)} opens a new tab; stopped.`);
+          break;
+        }
+        if (step.navigated && args.ref) {
+          stop('The page navigated to the next page, so the table ref no longer applies; pass selector to follow pages that load separately.');
+          break;
+        }
+        // The click may have navigated or redirected: check the tab again before reading it.
+        if (!(await stillAllowed(p))) break;
+        if (step.navigated) previous = null; // a new document: read it as it is, repeats are caught by signature
+      }
+      columns ??= [];
+      const objects = rowsToObjects(columns, rows, { lang });
+      const head = `${label.charAt(0).toUpperCase()}${label.slice(1)}`;
+      const summary = `${head}: ${plural(rows.length, 'row')} × ${plural(columns.length, 'column')} from ${plural(pages, 'page')}${complete ? ', complete' : ', incomplete'}.`;
+      const body =
+        args.format === 'csv'
+          ? `${notes.length ? `${notes.join(' ')}\n` : ''}${toCsv(columns, objects)}`
+          : toJson({ columns, rows: objects, pages, complete, notes });
+      return withFooter(session, ctx, { text: `${summary}\n${body}`, refs: tableRef ? [tableRef] : [] }, tab.id);
     },
 
     async click(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
+      const cond = waitArgs(args.waitFor);
       const a = { ref: args.ref, button: args.button, clickCount: args.clickCount, modifiers: args.modifiers };
       if (!args.ref && typeof args.x === 'number' && typeof args.y === 'number') Object.assign(a, toCssPoint(tab.id, args.x, args.y));
-      return withFooter(session, ctx, await act(session, ctx, tab, 'click', a), undefined);
+      return withFooter(session, ctx, await afterAction(session, ctx, await act(session, ctx, tab, 'click', a), cond), undefined);
     },
 
     async hover(session, args, ctx) {
@@ -473,17 +823,22 @@ export function createTools({ state, sites, activity }) {
 
     async press_key(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
-      return withFooter(session, ctx, await act(session, ctx, tab, 'keys', { keys: args.keys, ref: args.ref, repeat: args.repeat ?? 1 }), undefined);
+      const cond = waitArgs(args.waitFor);
+      const r = await act(session, ctx, tab, 'keys', { keys: args.keys, ref: args.ref, repeat: args.repeat ?? 1 });
+      return withFooter(session, ctx, await afterAction(session, ctx, r, cond), undefined);
     },
 
     async scroll(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
-      return withFooter(session, ctx, await page(tab, session, ctx, 'scroll', { ref: args.ref, direction: args.direction, amount: args.amount }), tab.id);
+      const cond = waitArgs(args.waitFor);
+      const r = await page(tab, session, ctx, 'scroll', { ref: args.ref, direction: args.direction, amount: args.amount });
+      return withFooter(session, ctx, await afterAction(session, ctx, r, cond), tab.id);
     },
 
     async wait_for(session, args, ctx) {
       const hasCondition = args.text || args.textGone || args.selector || args.ref;
       if (!hasCondition) {
+        if (args.minCount != null || args.stableMs != null) throw new ToolError('minCount and stableMs need a selector, ref or text.');
         const seconds = Math.min(Math.max(Number(args.seconds ?? 1), 0), 30);
         await sleep(seconds * 1000);
         return { text: `Waited ${seconds} s.` };
@@ -491,19 +846,22 @@ export function createTools({ state, sites, activity }) {
       if (args.seconds) await sleep(Math.min(args.seconds, 30) * 1000);
       const timeout = Math.min(Math.max(Number(args.timeout ?? 10), 0.5), 60);
       const deadline = Date.now() + timeout * 1000;
+      const condition = { text: args.text, textGone: args.textGone, selector: args.selector, ref: args.ref, state: args.state, minCount: args.minCount, stableMs: args.stableMs };
       for (let attempt = 0; attempt < 4; attempt++) {
         const tab = await pageTab(session, args, ctx, { fallback: true });
         const remaining = Math.max(0.5, (deadline - Date.now()) / 1000);
         const watcher = watchActivity(tab.id);
         try {
-          const call = page(tab, session, ctx, 'wait', { text: args.text, textGone: args.textGone, selector: args.selector, ref: args.ref, state: args.state, timeout: remaining }, remaining * 1000 + 5000);
+          const call = page(tab, session, ctx, 'wait', { ...condition, timeout: remaining }, remaining * 1000 + 5000);
           call.catch(() => {});
           // If the page navigates, the old document never answers: continue on the new one.
           const navigated = watcher.loadingStarted.then(() => ({ navigated: true }));
           const r = await Promise.race([call, navigated]);
           if (!r.navigated) return withFooter(session, ctx, r, tab.id);
+          if (args.ref) throw new ToolError(`The page navigated while waiting, so ref ${args.ref} no longer exists. Wait with selector or text instead.`);
         } catch (err) {
           if (err.code !== 'NAVIGATED' || Date.now() > deadline) throw err;
+          if (args.ref) throw new ToolError(`The page navigated while waiting, so ref ${args.ref} no longer exists. Wait with selector or text instead.`);
         } finally {
           watcher.stop();
         }
@@ -514,19 +872,27 @@ export function createTools({ state, sites, activity }) {
     },
 
     async screenshot(session, args, ctx) {
-      const tab = await pageTab(session, args, ctx, { fallback: true, show: true });
-      const r = await captureTab(tab, { ref: args.ref, format: args.format, quality: args.quality });
+      if (args.ref && args.clip) throw new ToolError('Pass ref or clip, not both.');
+      const tab = await pageTab(session, args, ctx, { fallback: true, show: args.focus !== false });
+      if (args.ref) await checkRefs(session, tab, [args.ref]);
+      const r = await captureTab(tab, { ref: args.ref, clip: args.clip, format: args.format, quality: args.quality, focus: args.focus !== false });
       return withFooter(session, ctx, r, tab.id);
     },
   };
 
   return {
-    async run(sessionInfo, name, args = {}) {
+    /**
+     * Runs one tool. `timeoutMs` is how long the server waits for the answer (sent by 0.3 hubs);
+     * long tools finish a few seconds before it instead of working on after the caller gave up.
+     */
+    async run(sessionInfo, name, args = {}, { timeoutMs } = {}) {
       const fn = tools[name];
       if (!fn) throw new ToolError(`Unknown tool ${name}. Update the extension and server to the same version.`);
       const session = state.session(sessionInfo);
       const input = args ?? {};
-      const ctx = { name, text: activityText(name, input), begun: [], touched: [], adopted: false };
+      const wait = Number(timeoutMs);
+      const deadline = Number.isFinite(wait) && wait > 0 ? Date.now() + Math.max(1_000, Math.min(wait, 600_000) - 5_000) : Infinity;
+      const ctx = { name, text: activityText(name, input), begun: [], touched: [], adopted: false, deadline };
       try {
         return await fn(session, input, ctx);
       } finally {

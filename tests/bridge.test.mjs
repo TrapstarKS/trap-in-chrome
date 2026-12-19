@@ -50,6 +50,9 @@ test('pairing with a code, then reconnecting with mutual authentication', async 
   const { result } = await hub.callBrowser({ session: { id: 's1', label: 'Agent' }, name: 'tabs_list', args: {} });
   assert.deepEqual(result, { text: 'ok tabs_list' });
   assert.equal(b2.calls[0].params.session.label, 'Agent');
+  assert.equal(b2.calls[0].params.timeoutMs, 95_000, 'the browser learns how long the hub waits');
+  await hub.callBrowser({ session: { id: 's1', label: 'Agent' }, name: 'tabs_list', args: {}, timeoutMs: 900_000 });
+  assert.equal(b2.calls[1].params.timeoutMs, 180_000, 'local calls are clamped like peer calls');
   b2.conn.close();
   await hub.close();
 });

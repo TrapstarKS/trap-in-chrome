@@ -6,7 +6,7 @@
 // restricted mode (ask per site, agent and shared tabs only).
 //
 // Usage: node scripts/smoke.mjs [--browser chrome|opera|firefox] [--headful] [--keep] [--shots dir] [--url https://…]
-//                               [--mode both|default|restricted] [--client "Smoke Test"]
+//                               [--mode both|default|restricted] [--client "Smoke Test"] [--show]
 // Env:   CHROME_PATH, OPERA_PATH, FIREFOX_PATH to override browser locations.
 import { spawn, spawnSync } from 'node:child_process';
 import zlib from 'node:zlib';
@@ -27,6 +27,7 @@ const opt = (name, fallback) => {
 const BROWSER = opt('browser', 'chrome');
 const HEADFUL = args.includes('--headful');
 const KEEP = args.includes('--keep');
+const SHOW = args.includes('--show'); // print sample tool replies of the dashboard checks
 const SHOTS = opt('shots', null);
 const EXTRA_URL = opt('url', null); // optional real-world page for a timing check
 const MODE = opt('mode', 'both');
@@ -34,6 +35,9 @@ const MODE = opt('mode', 'both');
 const CLIENT = opt('client', 'Smoke Test');
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const show = (label, text) => {
+  if (SHOW) console.log(`\n----- ${label}\n${String(text).slice(0, 2500)}\n-----`);
+};
 
 const BROWSER_PATHS = {
   chrome: [
@@ -210,6 +214,129 @@ document.getElementById('save').addEventListener('click', () => {
 </script>
 </body></html>`;
 
+// A dashboard with the patterns 0.3 handles: delayed rendering, the same text in two cards, a
+// large sidebar, lazy table rows, an ARIA grid with trend icons and badges, client-side
+// pagination and controls that change when clicked. All data is fictional.
+const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const APP = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Loading</title>
+<script>document.title = location.host + location.pathname;</script>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; }
+  nav.side { width: 180px; padding: 12px; } nav.side a { display: block; margin: 2px 0; }
+  main { flex: 1; padding: 12px 20px; }
+  .card { border: 1px solid #ccc; border-radius: 8px; padding: 6px 12px; margin: 8px 0; }
+  table, [role=grid] { border-collapse: collapse; margin: 8px 0; }
+  td, th { border: 1px solid #ddd; padding: 2px 8px; }
+  [role=row] { display: flex; gap: 16px; } [role=columnheader] { font-weight: 600; }
+  .badge { background: #fde; border-radius: 8px; padding: 0 5px; margin-left: 4px; }
+  .spacer { height: 1200px; }
+</style></head><body>
+<nav class="side" aria-label="Sidebar">${Array.from({ length: 14 }, (_, i) => `<a href="#report-${i + 1}">Report ${i + 1}</a>`).join('')}</nav>
+<main>
+  <h1>Dashboard</h1>
+  <div role="toolbar" aria-label="Filters">
+    <button id="apply" type="button">Apply</button> <button type="button">Reset</button> <button type="button">Export</button>
+    <button id="icon-only" type="button" style="width:30px;height:26px"><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5"/></svg></button>
+    <span id="filter-status" role="status"></span>
+  </div>
+  <div role="menu" aria-label="View"><div role="menuitemcheckbox" aria-checked="false" tabindex="0" id="totals">Show totals</div></div>
+  <p><button id="once" type="button">Submit once</button> <button id="dismiss" type="button">Dismiss notice</button></p>
+  <section class="card" id="card-a"><h2>Card A</h2><p class="state">Idle</p><button id="refresh-a" type="button">Refresh A</button></section>
+  <section class="card" id="card-b"><h2>Card B</h2><p class="state">Ready</p></section>
+  <ul id="results"></ul>
+  <div class="spacer"></div>
+  <h2>Sales</h2>
+  <table id="sales"><thead><tr><th>Name</th><th>Visits</th><th>Change</th></tr></thead><tbody></tbody></table>
+  <h2>Trends</h2>
+  <div role="grid" id="trends" aria-label="Trends">
+    <div role="row"><span role="columnheader">Metric</span><span role="columnheader">Value</span></div>
+    <div role="row"><span role="gridcell">Signups</span><span role="gridcell">1,204 <i class="material-icons" aria-hidden="true">arrow_upward</i><span class="badge">12%</span></span></div>
+    <div role="row"><span role="gridcell">Churn</span><span role="gridcell">89 <svg width="10" height="10" aria-label="Decrease"><path d="M0 0L10 0L5 10Z"/></svg><span class="badge">40.3%</span><span style="display:none">hidden note</span></span></div>
+  </div>
+  <h2>Orders</h2>
+  <table id="orders"><thead><tr><th>Order</th><th>Total</th></tr></thead><tbody></tbody></table>
+  <button id="prev-page" type="button" disabled>Previous page</button> <button id="next-page" type="button">Next page</button>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+setTimeout(() => { document.title = 'Dashboard — Sales'; }, 400);
+['North', 'South', 'East', 'West', 'Central'].forEach((n, i) => setTimeout(() => {
+  const li = document.createElement('li'); li.textContent = n + ' region'; $('results').append(li);
+}, 150 * (i + 1)));
+$('refresh-a').addEventListener('click', () => {
+  const s = document.querySelector('#card-a .state');
+  s.textContent = 'Loading…';
+  setTimeout(() => { s.textContent = 'Ready'; }, 500);
+});
+$('apply').addEventListener('click', () => { $('filter-status').textContent = 'Filters applied'; });
+$('totals').addEventListener('click', () => $('totals').setAttribute('aria-checked', String($('totals').getAttribute('aria-checked') !== 'true')));
+$('once').addEventListener('click', () => { $('once').disabled = true; });
+$('dismiss').addEventListener('click', () => $('dismiss').remove());
+// Sales: 30 rows; rows after the eighth fill in only when scrolled into view.
+const fill = (tr) => {
+  const i = Number(tr.dataset.i);
+  const arrow = i % 2 ? '<svg width="10" height="10" aria-label="Increase"><path d="M5 0L10 10L0 10Z"/></svg>' : '<svg width="10" height="10" aria-label="Decrease"><path d="M0 0L10 0L5 10Z"/></svg>';
+  tr.innerHTML = '<td><img alt="Store ' + i + '" src="${GIF}" width="8" height="8"> Store ' + i + '</td><td>' + (1000 + i * 37).toLocaleString('en-US') + '</td><td>' + i * 3 + ' ' + arrow + '<span class="badge">' + (i * 1.5).toFixed(1) + '%</span></td>';
+};
+const lazy = new IntersectionObserver((entries) => entries.forEach((e) => {
+  if (e.isIntersecting && !e.target.children[0].textContent) setTimeout(() => fill(e.target), 100);
+}));
+for (let i = 1; i <= 30; i++) {
+  const tr = document.createElement('tr'); tr.dataset.i = i; tr.innerHTML = '<td></td><td></td><td></td>';
+  $('sales').tBodies[0].append(tr);
+  if (i <= 8) fill(tr); else lazy.observe(tr);
+}
+// Orders: three pages of four rows, rendered after a delay, like a slow API.
+let page = 1;
+const render = () => {
+  const body = $('orders').tBodies[0];
+  body.innerHTML = '';
+  $('next-page').disabled = true; $('prev-page').disabled = true;
+  setTimeout(() => {
+    for (let k = 1; k <= 4; k++) {
+      const n = (page - 1) * 4 + k;
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td>Order #' + (1000 + n) + '</td><td>' + (1240 + n * 10).toLocaleString('en-US', { minimumFractionDigits: 2 }) + '</td>';
+      body.append(tr);
+    }
+    $('next-page').disabled = page >= 3; $('prev-page').disabled = page <= 1;
+  }, 300);
+};
+$('next-page').addEventListener('click', () => { page++; render(); });
+$('prev-page').addEventListener('click', () => { page--; render(); });
+setTimeout(render, 300);
+</script>
+</body></html>`;
+
+// A KPI board in the style of common dashboard kits: the change badge comes before the value,
+// its arrow is an unnamed SVG with only a data-testid, and the value follows with no space. A
+// clock next to the table ticks all the time; a grid advertises more rows than it renders.
+const KPI = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>KPI board</title>
+<style>body { margin: 12px; font: 14px system-ui, sans-serif; } td, th { border: 1px solid #ddd; padding: 2px 8px; }
+.chip { display: inline-flex; align-items: center; background: #eef; border-radius: 8px; padding: 0 4px; margin-right: 4px; }
+[role=row] { display: flex; gap: 12px; } #panel { height: 80px; width: 320px; overflow: auto; border: 1px solid #ccc; } #panel .tall { height: 400px; }</style></head>
+<body><h1>KPI board</h1>
+<div id="board"><p>Updated <span id="clock">0</span> s ago</p>
+<table id="kpi"><thead><tr><th>Store</th><th>Visits</th></tr></thead><tbody>
+<tr><td><img alt="Store Alpha" src="${GIF}" width="8" height="8">Store Alpha</td><td><span class="chip"><svg data-testid="ArrowDownwardIcon" aria-hidden="true" focusable="false" width="10" height="10"><path d="M0 0L10 0L5 10Z"/></svg>40.3%</span>89</td></tr>
+<tr><td><img alt="Store Beta" src="${GIF}" width="8" height="8">Store Beta</td><td><span class="chip"><svg data-testid="ArrowUpwardIcon" aria-hidden="true" focusable="false" width="10" height="10"><path d="M5 0L10 10L0 10Z"/></svg>&gt;1,000.0%</span>12,345</td></tr>
+<tr><td><img alt="Store Gamma" src="${GIF}" width="8" height="8">Store Gamma</td><td><span class="chip"><svg aria-hidden="true" width="10" height="10"><circle cx="5" cy="5" r="4"/></svg>7.5%</span>310</td></tr>
+</tbody></table></div>
+<div role="grid" id="feed" aria-label="Feed" aria-rowcount="250">
+<div role="row" aria-rowindex="1"><span role="columnheader">Item</span><span role="columnheader">Score</span></div>
+<div role="row" aria-rowindex="2"><span role="gridcell">Item 1</span><span role="gridcell">5</span></div>
+<div role="row" aria-rowindex="3"><span role="gridcell">Item 2</span><span role="gridcell">8</span></div></div>
+<div id="panel"><div class="tall"></div><p id="deep">Deep in the panel</p></div>
+<script>let n = 0; setInterval(() => { document.getElementById('clock').textContent = String(++n); }, 80);</script>
+</body></html>`;
+
+// An app layout where the window does not scroll; a panel does.
+const PANEL = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Panel app</title>
+<style>html, body { height: 100%; margin: 0; overflow: hidden; font: 14px system-ui, sans-serif; } .app { display: flex; height: 100%; }
+.rail { width: 140px; padding: 8px; } .scroller { flex: 1; overflow: auto; padding: 0 16px; } .content { height: 4000px; }</style></head>
+<body><div class="app"><nav class="rail" aria-label="Rail"><a href="#a">Inbox</a></nav>
+<main class="scroller"><h1>Panel</h1><div class="content"></div><p>End of panel</p></main></div></body></html>`;
+
 function startFixture({ other } = {}) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -220,6 +347,9 @@ function startFixture({ other } = {}) {
       };
       if (url.pathname === '/') return html(PAGE);
       if (url.pathname === '/notes') return html(NOTES);
+      if (url.pathname === '/app') return html(APP);
+      if (url.pathname === '/panel') return html(PANEL);
+      if (url.pathname === '/kpi') return html(KPI);
       if (url.pathname === '/csp') {
         // A strict policy: no inline styles or scripts from the page or anyone else.
         return html('<!doctype html><title>Strict CSP</title><h1>Strict CSP page</h1><p>Inline styles are not allowed here.</p>', 200, {
@@ -643,13 +773,16 @@ async function main() {
   const otherSite = `http://127.0.0.1:${fixture2.address().port}`; // another origin (port)
   const localSite = `http://localhost:${port}`; // another origin, used for blocking
   const bridgePort = await freePort();
-  const mcp = startMcp({ TRAP_IN_CHROME_HOME: path.join(work, 'config'), TRAP_IN_CHROME_PORT: String(bridgePort), TRAP_IN_CHROME_LOG: 'info' });
+  const shotDir = path.join(work, 'screenshots');
+  fs.mkdirSync(shotDir);
+  const mcpEnv = { TRAP_IN_CHROME_HOME: path.join(work, 'config'), TRAP_IN_CHROME_PORT: String(bridgePort), TRAP_IN_CHROME_LOG: 'info', TRAP_IN_CHROME_SCREENSHOT_DIR: shotDir };
+  const mcp = startMcp(mcpEnv);
   const driver = BROWSER === 'firefox' ? new BidiDriver(exe, profile) : new CdpDriver(exe, profile);
 
   let snapshot = '';
   const ref = (pattern) => {
     const line = snapshot.split('\n').find((l) => pattern.test(l));
-    const m = /\[ref=(e\d+)\]/.exec(line ?? '');
+    const m = /\[ref=([a-z0-9]{4}\.e\d+)\]/.exec(line ?? '');
     if (!m) throw new Error(`no ref for ${pattern}`);
     return m[1];
   };
@@ -856,8 +989,8 @@ async function main() {
       await check('read_page returns an outline with refs', async () => {
         const r = await mcp.call('read_page');
         snapshot = r.text;
-        assert(/heading "Smoke fixture" \[ref=e\d+\] \[level=1\]/.test(snapshot), snapshot.slice(0, 800));
-        assert(/textbox "Name" \[ref=e\d+\]/.test(snapshot), 'missing Name textbox');
+        assert(/heading "Smoke fixture" \[ref=[a-z0-9]{4}\.e\d+\] \[level=1\]/.test(snapshot), snapshot.slice(0, 800));
+        assert(/textbox "Name" \[ref=[a-z0-9]{4}\.e\d+\]/.test(snapshot), 'missing Name textbox');
         assert(/combobox "Color".*options=\["Red", "Green", "Blue"\]/.test(snapshot), 'missing select');
         return `${snapshot.split('\n').length} lines`;
       });
@@ -910,8 +1043,10 @@ async function main() {
       });
 
       await check('get_text returns Markdown-like text', async () => {
-        const r = await mcp.call('get_text', { links: true });
+        const r = await mcp.call('get_text', { links: true, region: 'all' });
         assert(/# Smoke fixture/.test(r.text) && /- Alpha/.test(r.text) && /\[Second page\]\(\/second\)/.test(r.text), r.text.slice(0, 600));
+        const main = await mcp.call('get_text');
+        assert(/# Smoke fixture/.test(main.text) && !/Second page/.test(main.text), `main region: ${main.text.slice(0, 400)}`);
       });
 
       await check('scroll down and into view', async () => {
@@ -981,6 +1116,275 @@ async function main() {
         await mcp.call('navigate', { url: `${site}/` });
         const r = await mcp.call('batch', { steps: [{ tool: 'find', args: { query: 'Name' } }, { tool: 'get_text', args: { maxChars: 500 } }] });
         assert(!r.isError && /Step 2 \(get_text\)/.test(r.text), r.text);
+      });
+
+      // ---- Dashboard fixture: waits, main content, tables, refs and batch (0.3).
+      const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      /** The JSON body of extract_table, without the summary line and the tab line. */
+      const tableJson = (text) => JSON.parse(text.slice(text.indexOf('\n') + 1).replace(/\n\nTab \d+: [^\n]*$/, ''));
+      let appId = null;
+      const useApp = async () => {
+        if (appId == null) throw new Error('the dashboard tab did not open');
+        await mcp.call('tab_select', { tabId: appId, focus: true });
+      };
+
+      await check('a SPA title that starts as the URL settles before navigate returns', async () => {
+        const r = await mcp.call('tab_open', { url: `${site}/app` });
+        assert(!r.isError, r.text);
+        appId = Number(/Opened tab (\d+)/.exec(r.text)?.[1]);
+        assert(/Title: "Dashboard — Sales"/.test(r.text), r.text);
+        assert(!/\n\nTab \d+:/.test(r.text), `the tab is named twice: ${r.text}`);
+      });
+
+      await check('navigate waitFor waits for delayed rows to finish rendering', async () => {
+        await useApp();
+        const r = await mcp.call('navigate', { action: 'reload', waitFor: { selector: '#results li', minCount: 5, stableMs: 300, timeout: 10 } });
+        assert(!r.isError && /Condition met .*no changes for 300 ms/.test(r.text), r.text);
+        const lines = await mcp.call('get_text', { grep: 'region$' });
+        assert(/5 matching lines/.test(lines.text), lines.text);
+      });
+
+      await check('wait_for text inside a selector ignores the same text elsewhere', async () => {
+        await useApp();
+        const miss = await mcp.call('wait_for', { selector: '#card-a', text: 'Ready', timeout: 1 });
+        show('wait_for timeout', miss.text);
+        assert(miss.isError && /does appear elsewhere on the page, outside "#card-a"/.test(miss.text), miss.text);
+        snapshot = (await mcp.call('read_page', { filter: 'interactive' })).text;
+        const c = await mcp.call('click', { ref: ref(/button "Refresh A"/), waitFor: { selector: '#card-a', text: 'Ready', timeout: 5 } });
+        assert(!c.isError && /Condition met/.test(c.text), c.text);
+        const far = await mcp.call('wait_for', { selector: '#orders', state: 'inViewport', timeout: 0.5 });
+        assert(far.isError && /viewport/.test(far.text), far.text);
+        const near = await mcp.call('wait_for', { selector: 'h1', state: 'inViewport', timeout: 2 });
+        assert(!near.isError, near.text);
+      });
+
+      await check('read_page shows the main content first and collapses the sidebar', async () => {
+        await useApp();
+        const r = await mcp.call('read_page');
+        show('read_page (dashboard)', r.text);
+        const mainAt = r.text.indexOf('heading "Dashboard"');
+        const outside = r.text.indexOf('Outside main:');
+        assert(mainAt >= 0 && outside > mainAt, r.text.slice(0, 800));
+        assert(/navigation "Sidebar" \[ref=[a-z0-9]{4}\.e\d+\] \(collapsed: .*pass this ref to read it\)/.test(r.text), r.text.slice(outside, outside + 400));
+        assert(!/link "Report 14"/.test(r.text), 'the sidebar was not collapsed');
+        const all = await mcp.call('read_page', { region: 'all' });
+        assert(/link "Report 14"/.test(all.text), 'region all should expand the sidebar');
+      });
+
+      await check('get_text reads the main content and flags lazy table rows', async () => {
+        await useApp();
+        const r = await mcp.call('get_text');
+        show('get_text (dashboard)', r.text);
+        assert(/# Dashboard/.test(r.text) && !/Report 14/.test(r.text), r.text.slice(0, 400));
+        assert(/Table \[ref=[a-z0-9]{4}\.e\d+\] has \d+ empty rows? .*Use extract_table/.test(r.text), r.text.slice(-700));
+        const all = await mcp.call('get_text', { region: 'all' });
+        assert(/Report 14/.test(all.text), 'region all misses the sidebar');
+      });
+
+      await check('get_text grep shows matching lines with context, runs in bounded time and refuses back-references', async () => {
+        await useApp();
+        const g = await mcp.call('get_text', { grep: 'order #100[12]', context: 1 });
+        show('get_text grep', g.text);
+        assert(/2 matching lines for \/order #100\[12\]\/i in the main content/.test(g.text) && /> .*Order #1001/.test(g.text), g.text);
+        const started = Date.now();
+        const slow = await mcp.call('get_text', { grep: '(a+)+$', region: 'all' });
+        assert(!slow.isError && Date.now() - started < 5000, slow.text);
+        const backref = await mcp.call('get_text', { grep: '(a)\\1' });
+        assert(backref.isError && /does not support back-references/.test(backref.text), backref.text);
+        const invalid = await mcp.call('get_text', { grep: 'total (' });
+        assert(invalid.isError && /Invalid grep pattern/.test(invalid.text), invalid.text);
+      });
+
+      await check('find with a role word needs the name to match', async () => {
+        await useApp();
+        const r = await mcp.call('find', { query: 'Apply button' });
+        assert(/button "Apply"/.test(r.text.split('\n')[1] ?? '') && !/Reset|Export/.test(r.text), r.text);
+        const none = await mcp.call('find', { query: 'Delete button' });
+        show('find with no match', none.text);
+        assert(/Nothing matches "Delete button"/.test(none.text) && /button \[ref=[a-z0-9]{4}\.e\d+\] at \(\d+, \d+\)/.test(none.text), none.text);
+        const role = await mcp.call('find', { query: 'menuitemcheckbox' });
+        assert(/menuitemcheckbox "Show totals"/.test(role.text), role.text);
+      });
+
+      await check('click reports how the control changed', async () => {
+        await useApp();
+        snapshot = (await mcp.call('read_page', { filter: 'interactive' })).text;
+        const t = await mcp.call('click', { ref: ref(/menuitemcheckbox "Show totals"/) });
+        show('click state change', t.text);
+        assert(/Clicked menuitemcheckbox "Show totals".*; it is now checked/.test(t.text), t.text);
+        const once = await mcp.call('click', { ref: ref(/button "Submit once"/) });
+        assert(/it is now disabled/.test(once.text), once.text);
+        const gone = await mcp.call('click', { ref: ref(/button "Dismiss notice"/) });
+        assert(/it was removed from the page/.test(gone.text), gone.text);
+      });
+
+      await check('extract_table scrolls lazy rows in and converts numbers and trend badges', async () => {
+        await useApp();
+        const r = await mcp.call('extract_table', { selector: '#sales', timeout: 20 });
+        show('extract_table (lazy rows)', r.text.split('\n').slice(0, 4).join('\n'));
+        assert(!r.isError && /^Table .*30 rows × 3 columns from 1 page, complete\./.test(r.text), r.text.slice(0, 400));
+        const data = tableJson(r.text);
+        const first = JSON.stringify(data.rows[0]);
+        assert(first === '{"Name":"Store 1","Visits":1037,"Change":{"value":3,"delta":"+1.5%"}}', first);
+        assert(JSON.stringify(data.rows[1].Change) === '{"value":6,"delta":"-3.0%"}', JSON.stringify(data.rows[1]));
+        assert(new Set(data.rows.map((x) => x.Name)).size === 30 && data.rows.every((x) => typeof x.Visits === 'number'), 'missing or repeated rows');
+        return `${data.rows.length} rows`;
+      });
+
+      await check('extract_table reads an ARIA grid; hidden text stays out', async () => {
+        await useApp();
+        const r = await mcp.call('extract_table', { selector: '#trends' });
+        const data = tableJson(r.text);
+        assert(JSON.stringify(data.columns) === '["Metric","Value"]', r.text);
+        assert(JSON.stringify(data.rows[0].Value) === '{"value":1204,"delta":"+12%"}', JSON.stringify(data.rows));
+        assert(JSON.stringify(data.rows[1].Value) === '{"value":89,"delta":"-40.3%"}', JSON.stringify(data.rows));
+        assert(!/hidden note/.test(r.text), r.text);
+      });
+
+      let kpiId = null;
+      await check('a change badge before the value: get_text and extract_table keep them apart', async () => {
+        const opened = await mcp.call('tab_open', { url: `${site}/kpi` });
+        assert(!opened.isError, opened.text);
+        kpiId = Number(/Opened tab (\d+)/.exec(opened.text)?.[1]);
+        const text = await mcp.call('get_text', { region: 'all' });
+        show('get_text (badge before value)', text.text.split('\n').filter((l) => /Store/.test(l)).join('\n'));
+        assert(/↓40\.3% · 89/.test(text.text) && /↑>1,000\.0% · 12,345/.test(text.text) && /\[icon\] 7\.5% · 310/.test(text.text), text.text);
+        assert(!/Store Alpha\s*Store Alpha/.test(text.text), `alt text repeated: ${text.text}`);
+        const r = await mcp.call('extract_table', { selector: '#kpi' });
+        const data = tableJson(r.text);
+        show('extract_table (badge before value)', JSON.stringify(data.rows));
+        assert(data.complete === true, r.text);
+        assert(JSON.stringify(data.rows[0]) === '{"Store":"Store Alpha","Visits":{"value":89,"delta":"-40.3%"}}', JSON.stringify(data.rows[0]));
+        assert(JSON.stringify(data.rows[1].Visits) === '{"value":12345,"delta":">+1,000.0%"}', JSON.stringify(data.rows[1]));
+        assert(JSON.stringify(data.rows[2].Visits) === '{"value":310,"delta":"[icon] 7.5%"}', JSON.stringify(data.rows[2]));
+        const outline = await mcp.call('read_page', {});
+        assert(/Store Alpha/.test(outline.text) && !/Store Alpha\s*Store Alpha/.test(outline.text), outline.text);
+      });
+
+      await check('extract_table marks a grid that renders fewer rows than aria-rowcount as partial', async () => {
+        const r = await mcp.call('extract_table', { selector: '#feed' });
+        const data = tableJson(r.text);
+        assert(data.complete === false && data.rows.length === 2 && /aria-rowcount/.test(data.notes.join(' ')), r.text);
+      });
+
+      await check('stableMs ignores a ticking sibling; inViewport respects a clipping panel', async () => {
+        const w = await mcp.call('wait_for', { selector: '#kpi', stableMs: 600, timeout: 5 });
+        assert(!w.isError && /no changes for 600 ms/.test(w.text), w.text);
+        const busy = await mcp.call('wait_for', { selector: '#board', stableMs: 600, timeout: 2 });
+        assert(busy.isError && /changed .* stableMs needs 600 ms/.test(busy.text), busy.text);
+        const clipped = await mcp.call('wait_for', { selector: '#deep', state: 'inViewport', timeout: 1 });
+        assert(clipped.isError && /1 visible, 0 in the viewport/.test(clipped.text), clipped.text);
+        await mcp.call('tab_close', { tabId: kpiId });
+      });
+
+      await check('extract_table follows "Next page" until it is disabled, without duplicates', async () => {
+        await useApp();
+        const r = await mcp.call('extract_table', { selector: '#orders', pages: { next: 'Next page', max: 5 } });
+        const data = tableJson(r.text);
+        assert(data.pages === 3 && data.complete === true && data.rows.length === 12, r.text);
+        assert(new Set(data.rows.map((x) => x.Order)).size === 12 && data.rows[0].Total === 1250, JSON.stringify(data.rows.slice(0, 2)));
+        const back = await mcp.call('extract_table', { selector: '#orders', pages: { next: 'Previous page', max: 2 }, format: 'csv' });
+        show('extract_table (pages, CSV)', back.text);
+        assert(/from 2 pages, incomplete/.test(back.text) && /Stopped after pages\.max 2/.test(back.text), back.text);
+        assert(back.text.split('\n')[2] === 'Order,Total', back.text);
+      });
+
+      await check('refs from an earlier load or another tab fail with a hint', async () => {
+        await useApp();
+        snapshot = (await mcp.call('read_page', { filter: 'interactive' })).text;
+        const old = ref(/button "Apply"/);
+        await mcp.call('navigate', { action: 'reload' });
+        const stale = await mcp.call('click', { ref: old });
+        show('stale ref', stale.text);
+        assert(stale.isError && /another page or an earlier load of this page/.test(stale.text), stale.text);
+        snapshot = (await mcp.call('read_page', { filter: 'interactive' })).text;
+        const fresh = ref(/button "Apply"/);
+        const second = await mcp.call('tab_open', { url: `${site}/second` });
+        const secondId = Number(/Opened tab (\d+)/.exec(second.text)?.[1]);
+        try {
+          const cross = await mcp.call('click', { ref: fresh });
+          assert(cross.isError && new RegExp(`is from tab ${appId}, not tab ${secondId}\\. Pass tabId ${appId}`).test(cross.text), cross.text);
+        } finally {
+          await mcp.call('tab_close', { tabId: secondId });
+        }
+      });
+
+      await check('batch passes refs with $prev and names the tab once', async () => {
+        await useApp();
+        const r = await mcp.call('batch', {
+          steps: [{ tool: 'find', args: { query: 'Apply button' } }, { tool: 'click', args: { ref: '$prev.0' } }, { tool: 'get_text', args: { grep: 'filters applied' } }],
+        });
+        assert(!r.isError && /\n\nStep 2 \(click\): Clicked button "Apply"/.test(r.text) && /\n\nStep 3 \(get_text\): 1 matching line/.test(r.text), r.text);
+        show('batch', r.text);
+        assert((r.text.match(/^Tab \d+: /gm) ?? []).length === 1, r.text);
+        const last = await mcp.call('batch', { steps: [{ tool: 'find', args: { query: 'Reset button' } }, { tool: 'click', args: { ref: '$prev.0' } }], output: 'last' });
+        assert(!last.isError && /output of 1 step omitted/.test(last.text) && !/Step 1 \(find\):/.test(last.text) && /Step 2 \(click\): Clicked button "Reset"/.test(last.text), last.text);
+      });
+
+      await check('scroll moves the panel of an app whose window does not scroll', async () => {
+        await useApp();
+        const nav = await mcp.call('navigate', { url: `${site}/panel` });
+        assert(!nav.isError, nav.text);
+        const r = await mcp.call('scroll', { direction: 'down' });
+        show('scroll (panel)', r.text);
+        assert(/Scrolled down \d+px in main/.test(r.text) && /Window: does not scroll/.test(r.text), r.text);
+        const shot = await mcp.call('screenshot');
+        assert(/Scroll container main/.test(shot.text), shot.text);
+      });
+
+      await check('screenshot: clip, save to the configured folder, and focus false', async () => {
+        await useApp();
+        const clip = await mcp.call('screenshot', { clip: { x: 0, y: 0, width: 200, height: 100 }, format: 'png' });
+        const png = decodePng(Buffer.from(clip.image.data, 'base64'));
+        assert(png.width === 200 && png.height === 100, `${png.width}×${png.height}: ${clip.text}`);
+        const saved = await mcp.call('screenshot', { path: 'smoke-panel.png' });
+        assert(!saved.isError && saved.image && fs.existsSync(path.join(shotDir, 'smoke-panel.png')), saved.text);
+        const again = await mcp.call('screenshot', { path: 'smoke-panel.png' });
+        assert(again.isError && /already exists/.test(again.text), again.text);
+        const escape = await mcp.call('screenshot', { path: '../escape.png' });
+        assert(escape.isError && !fs.existsSync(path.join(work, 'escape.png')), escape.text);
+        const bg = await mcp.call('tab_open', { url: `${site}/second`, background: true });
+        const bgId = Number(/Opened tab (\d+)/.exec(bg.text)?.[1]);
+        try {
+          const refused = await mcp.call('screenshot', { focus: false });
+          assert(refused.isError && /focus:true/.test(refused.text), refused.text);
+          const active = await extEval(`(globalThis.browser ?? chrome).tabs.get(${bgId}).then((t) => t.active)`);
+          assert(active === false, 'the background tab was brought forward');
+        } finally {
+          await mcp.call('tab_close', { tabId: bgId });
+        }
+      });
+
+      await check('same-name sessions are told apart; an ended session gives its tabs back', async () => {
+        const mcp2 = startMcp(mcpEnv);
+        let stopped = false;
+        try {
+          await mcp2.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'trap-smoke', title: CLIENT, version: '1' } });
+          const opened = await mcp2.call('tab_open', { url: `${site}/second?tab=second-agent` });
+          assert(!opened.isError, opened.text);
+          const id = Number(/Opened tab (\d+)/.exec(opened.text)?.[1]);
+          const status = await mcp.call('browser_status');
+          assert(new RegExp(`This session: ${esc(CLIENT)} · [0-9a-z]{4}`).test(status.text), status.text);
+          assert(new RegExp(`Other agent sessions on this hub: .*${esc(CLIENT)} · [0-9a-z]{4}`).test(status.text), status.text);
+          const list = await mcp.call('tabs_list');
+          show('browser_status with a namesake', status.text);
+          assert(new RegExp(`Not listed: 1 tab of other agent sessions \\(${esc(CLIENT)} · [0-9a-z]{4}: 1\\)`).test(list.text), list.text);
+          const denied = await mcp.call('read_page', { tabId: id });
+          assert(denied.isError && /belongs to another agent session/.test(denied.text), denied.text);
+          await mcp2.stop();
+          stopped = true;
+          let after = null;
+          for (let i = 0; i < 40 && !after?.text.includes(`[${id}]`); i++) {
+            await sleep(150);
+            after = await mcp.call('tabs_list');
+          }
+          assert(after.text.includes(`[${id}] Second`) && /the user's tab/.test(after.text.split('\n').find((l) => l.includes(`[${id}]`)) ?? ''), after.text);
+          const read = await mcp.call('get_text', { tabId: id });
+          assert(!read.isError && /Hello from the second page/.test(read.text), read.text);
+          await mcp.call('tab_close', { tabId: id, force: true });
+        } finally {
+          if (!stopped) await mcp2.stop().catch(() => {});
+        }
       });
 
       if (EXTRA_URL) {

@@ -1,11 +1,47 @@
 import { BridgeError, ERR } from './errors.js';
+import { MAX_CALL_MS } from './hub.js';
+import { sessionDisplayName } from './client-name.js';
+import { checkScreenshotName, ensureFree, saveScreenshot, screenshotDir, ScreenshotFileError } from './screenshot-file.js';
 
 const TAB_ID = { type: 'integer', description: 'Tab id from tabs_list. Defaults to the current tab of this session.' };
 const READ_TAB_ID = {
   type: 'integer',
   description: 'Tab id from tabs_list. Defaults to the current tab; with no current tab, the tab in front of the user\'s window (when the user allows all tabs).',
 };
-const REF = { type: 'string', description: 'Element ref from read_page or find, for example "e12".' };
+const REF = {
+  type: 'string',
+  description: 'Element ref from read_page, find or another tool, for example "k3fz.e12". In batch, "$prev.0" is the first ref the previous step returned.',
+};
+/** Refs look like "k3fz.e12": a page id, then the element number. */
+export const REF_PATTERN = /^[a-z0-9]{4}\.e\d{1,9}$/;
+
+const WAIT_STATE = {
+  type: 'string',
+  enum: ['visible', 'hidden', 'inViewport'],
+  description: 'visible: rendered (may be scrolled out of view); inViewport: rendered and on screen, not cut off by a scrolling panel; hidden: absent or not rendered. Default visible.',
+};
+const MIN_COUNT = { type: 'integer', minimum: 1, maximum: 1000, description: 'With selector: wait until at least this many elements match. Default 1.' };
+const STABLE_MS = {
+  type: 'integer',
+  minimum: 0,
+  maximum: 10000,
+  description: 'Also wait until the matched elements have held, with no changes inside them, for this many milliseconds (lets lists and tables finish rendering). Changes next to the match are ignored.',
+};
+const WAIT_FOR = {
+  type: 'object',
+  description:
+    'Wait afterwards until this condition holds, like wait_for: text, textGone and/or selector, optionally with state, minCount, stableMs and timeout (seconds, default 10). text with selector must appear inside a matching element.',
+  properties: {
+    text: { type: 'string' },
+    textGone: { type: 'string' },
+    selector: { type: 'string' },
+    state: WAIT_STATE,
+    minCount: MIN_COUNT,
+    stableMs: STABLE_MS,
+    timeout: { type: 'number', minimum: 0.5, maximum: 60 },
+  },
+  additionalProperties: false,
+};
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 const ACTION = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
@@ -50,12 +86,13 @@ export const TOOL_DEFINITIONS = [
     title: 'Open tab',
     browser: true,
     description:
-      'Opens a new tab in this session\'s tab group and makes it current. If a URL is given, waits for it to load. Prefer this over navigating the user\'s own tab. If the user chose to be asked, new sites require approval in the browser.',
+      'Opens a new tab in this session\'s tab group and makes it current. If a URL is given, waits for it to load, then for waitFor if given (useful for pages that render after load). Prefer this over navigating the user\'s own tab. If the user chose to be asked, new sites require approval in the browser.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'http(s) URL. A bare domain such as example.com becomes https://example.com.' },
         background: { type: 'boolean', description: 'Open without bringing the tab to the front. Default false.' },
+        waitFor: WAIT_FOR,
       },
       additionalProperties: false,
     },
@@ -95,12 +132,13 @@ export const TOOL_DEFINITIONS = [
     title: 'Navigate',
     browser: true,
     description:
-      'Loads a URL in the current tab (opening a new agent tab if there is none), or goes back, forward or reloads. Waits for the page to load and reports the final URL after redirects. If the current tab is the user\'s own tab, this navigates it away; use tab_open for a fresh tab.',
+      'Loads a URL in the current tab (opening a new agent tab if there is none), or goes back, forward or reloads. Waits for the page to load, then for waitFor if given, and reports the final URL and title after redirects. If the current tab is the user\'s own tab, this navigates it away; use tab_open for a fresh tab.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'http(s) URL to load.' },
         action: { type: 'string', enum: ['back', 'forward', 'reload'], description: 'Use instead of url for history navigation.' },
+        waitFor: WAIT_FOR,
         tabId: TAB_ID,
       },
       additionalProperties: false,
@@ -112,12 +150,13 @@ export const TOOL_DEFINITIONS = [
     title: 'Read page structure',
     browser: true,
     description:
-      'Returns a compact accessibility outline of the page with element refs (e.g. [ref=e12]) for click, type_text, fill_form and other tools. Refs stay stable while the page is loaded. Use filter "interactive" for a shorter list, or ref to read one region.',
+      'Returns a compact accessibility outline of the page with element refs (e.g. [ref=k3fz.e12]) for click, type_text, fill_form and other tools. Shows open dialogs and the main content first; large navigation menus and sidebars are summarized with a ref to read them. Refs belong to the page as loaded: after a reload or navigation, read again. Use filter "interactive" for a shorter list, or ref to read one region.',
     inputSchema: {
       type: 'object',
       properties: {
         filter: { type: 'string', enum: ['all', 'interactive'], description: 'Default "all".' },
         ref: { ...REF, description: 'Only read inside this element.' },
+        region: { type: 'string', enum: ['main', 'all'], description: '"main" (default) shows the main content first and summarizes large menus; "all" expands everything.' },
         maxChars: { type: 'integer', minimum: 1000, maximum: 100000, description: 'Output budget. Default 20000.' },
         tabId: READ_TAB_ID,
       },
@@ -130,7 +169,7 @@ export const TOOL_DEFINITIONS = [
     title: 'Find elements',
     browser: true,
     description:
-      'Finds elements by visible text, label, placeholder or role words (e.g. "search box", "Sign in button"), or by CSS selector. Returns refs ranked by relevance.',
+      'Finds elements by visible text, label, placeholder or role words (e.g. "search box", "Sign in button"), or by CSS selector. With role words plus a name ("Apply button"), the name must match; role words alone ("checkbox") list that role. Returns refs ranked by relevance; with no match, lists unnamed controls in view.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -148,11 +187,19 @@ export const TOOL_DEFINITIONS = [
     title: 'Get page text',
     browser: true,
     description:
-      'Extracts readable page text as light Markdown (headings, lists, tables). Long pages are paginated: pass the returned offset to continue.',
+      'Extracts readable page text as light Markdown (headings, lists, tables). By default reads the main content (role main or <main>, else the page without navigation, sidebars and trees); region "all" reads everything. grep returns only matching lines with context; near starts at the first occurrence of a text. Long pages are paginated: pass the returned offset to continue. For tables with many rows or several pages, extract_table is more reliable.',
     inputSchema: {
       type: 'object',
       properties: {
-        ref: { ...REF, description: 'Only extract text inside this element.' },
+        ref: { ...REF, description: 'Only extract text inside this element (overrides region).' },
+        region: { type: 'string', enum: ['main', 'all'], description: 'Default "main".' },
+        grep: {
+          type: 'string',
+          description:
+            'Only return lines matching this case-insensitive pattern, at most 200 characters. Regular-expression subset: text, . \\d \\w \\s \\b, classes [a-z], ^ $, groups, |, * + ? {n,m}. No back-references or lookaround.',
+        },
+        context: { type: 'integer', minimum: 0, maximum: 10, description: 'Lines of context around each grep match. Default 0.' },
+        near: { type: 'string', description: 'Start the text at the first occurrence of this text.' },
         links: { type: 'boolean', description: 'Include link URLs as [text](url). Default false.' },
         offset: { type: 'integer', minimum: 0, description: 'Character offset for pagination. Default 0.' },
         maxChars: { type: 'integer', minimum: 500, maximum: 100000, description: 'Default 15000.' },
@@ -167,7 +214,7 @@ export const TOOL_DEFINITIONS = [
     title: 'Click',
     browser: true,
     description:
-      'Clicks an element by ref (preferred) or at x/y pixel coordinates of the last screenshot. Waits briefly for any navigation and reports new tabs it opened.',
+      'Clicks an element by ref (preferred) or at x/y pixel coordinates of the last screenshot. Waits briefly for any navigation, reports new tabs it opened and how the clicked control changed (checked, expanded, disabled, removed). waitFor waits for the result.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -177,6 +224,7 @@ export const TOOL_DEFINITIONS = [
         button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Default left.' },
         clickCount: { type: 'integer', minimum: 1, maximum: 3, description: '2 for double click. Default 1.' },
         modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] } },
+        waitFor: WAIT_FOR,
         tabId: TAB_ID,
       },
       additionalProperties: false,
@@ -260,6 +308,7 @@ export const TOOL_DEFINITIONS = [
         keys: { type: 'string' },
         ref: { ...REF, description: 'Focus this element first.' },
         repeat: { type: 'integer', minimum: 1, maximum: 50, description: 'Repeat the sequence. Default 1.' },
+        waitFor: WAIT_FOR,
         tabId: TAB_ID,
       },
       required: ['keys'],
@@ -272,13 +321,14 @@ export const TOOL_DEFINITIONS = [
     title: 'Scroll',
     browser: true,
     description:
-      'Scrolls the page or a scrollable element. With only ref, scrolls that element into view. Reports the position and whether the end was reached.',
+      'Scrolls the page or a scrollable element. Without ref, scrolls the main scroll container when the page itself does not scroll (apps with a scrolling panel). With only ref, scrolls that element into view. Reports what scrolled, the position and whether the end was reached. waitFor waits afterwards, for example for lazy rows.',
     inputSchema: {
       type: 'object',
       properties: {
         direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Default down.' },
         amount: { type: 'integer', minimum: 1, maximum: 100000, description: 'Pixels. Default: most of the visible height.' },
         ref: REF,
+        waitFor: WAIT_FOR,
         tabId: TAB_ID,
       },
       additionalProperties: false,
@@ -290,15 +340,17 @@ export const TOOL_DEFINITIONS = [
     title: 'Wait',
     browser: true,
     description:
-      'Waits until text appears (text) or disappears (textGone), an element matches a state (selector or ref with state), or simply for a number of seconds.',
+      'Waits until text appears (text) or disappears (textGone), an element matches a state (selector or ref with state), or simply for a number of seconds. With selector or ref, text and textGone only count inside the matching element. On timeout, explains what was found instead (for example the text only elsewhere on the page).',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string' },
-        textGone: { type: 'string' },
+        text: { type: 'string', description: 'Text to appear (inside selector or ref when given).' },
+        textGone: { type: 'string', description: 'Text to disappear (inside selector or ref when given).' },
         selector: { type: 'string', description: 'CSS selector to wait for.' },
         ref: REF,
-        state: { type: 'string', enum: ['visible', 'hidden'], description: 'For selector or ref. Default visible.' },
+        state: WAIT_STATE,
+        minCount: MIN_COUNT,
+        stableMs: STABLE_MS,
         seconds: { type: 'number', minimum: 0, maximum: 30, description: 'Plain delay when no condition is given.' },
         timeout: { type: 'number', minimum: 0.5, maximum: 60, description: 'Seconds before giving up. Default 10.' },
         tabId: READ_TAB_ID,
@@ -312,24 +364,71 @@ export const TOOL_DEFINITIONS = [
     title: 'Screenshot',
     browser: true,
     description:
-      'Captures the visible part of the tab (brings the tab to the front of its window). Image pixels are CSS pixels unless the image was scaled down, and x/y for click use this image. Pass ref to capture one element.',
+      'Captures the visible part of the tab (brings the tab to the front of its window unless focus is false). Image pixels are CSS pixels unless the image was scaled down, and x/y for click use this image. Pass ref to capture one element or clip for a rectangle. path also saves the image to the folder the user configured for the MCP server.',
     inputSchema: {
       type: 'object',
       properties: {
         ref: REF,
+        clip: {
+          type: 'object',
+          description: 'Capture only this rectangle, in CSS pixels of the visible viewport.',
+          properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number', minimum: 1 }, height: { type: 'number', minimum: 1 } },
+          required: ['x', 'y', 'width', 'height'],
+          additionalProperties: false,
+        },
+        focus: {
+          type: 'boolean',
+          description: 'Default true: bring the tab to the front if needed. false refuses instead when the tab is not showing.',
+        },
+        path: {
+          type: 'string',
+          description:
+            'Also save the image under this file name (e.g. "checkout.png") in the folder set by TRAP_IN_CHROME_SCREENSHOT_DIR. Plain file names only; existing files are never overwritten.',
+        },
         format: { type: 'string', enum: ['jpeg', 'png'], description: 'Default jpeg.' },
         quality: { type: 'integer', minimum: 10, maximum: 100, description: 'JPEG quality. Default 75.' },
         tabId: READ_TAB_ID,
       },
       additionalProperties: false,
     },
-    annotations: READ_ONLY,
+    // Not read-only: path writes a new file, and the tab may be brought to the front.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: 'extract_table',
+    title: 'Extract table',
+    browser: true,
+    description:
+      'Reads a data table (HTML table or ARIA grid) into JSON or CSV, waiting for delayed rows and scrolling lazy rows into view. Numbers are converted when unambiguous ("1,234.5" -> 1234.5; "89 -40.3%" or "↓ 40.3% 89" -> {"value":89,"delta":"-40.3%"}); other cells stay text. pages follows a named next-page button or link until it is disabled, missing or pages.max is reached; repeated pages are not added twice. Reports when the result is incomplete and why (also grids that render only some rows).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string', description: 'CSS selector of the table or grid. Default: every visible table and grid, in page order (pick one with index).' },
+        ref: { ...REF, description: 'The table, or an element inside it.' },
+        index: { type: 'integer', minimum: 0, maximum: 100, description: 'Which match to read when several tables match, from 0. Default 0.' },
+        scrollIntoView: { type: 'boolean', description: 'Scroll the table, and rows that are still empty, into view so lazy content loads. Default true.' },
+        waitRows: { type: 'integer', minimum: 0, maximum: 5000, description: 'Wait until the table has at least this many data rows. Default 1.' },
+        timeout: { type: 'number', minimum: 0.5, maximum: 60, description: 'Seconds to wait for rows, per page. Default 15.' },
+        format: { type: 'string', enum: ['json', 'csv'], description: 'Default json.' },
+        pages: {
+          type: 'object',
+          description: 'Follow pagination: next is the exact name of the next-page button or link (e.g. "Next page"); max is the page limit (default 5, at most 50).',
+          properties: { next: { type: 'string' }, max: { type: 'integer', minimum: 1, maximum: 50 } },
+          required: ['next'],
+          additionalProperties: false,
+        },
+        maxRows: { type: 'integer', minimum: 1, maximum: 5000, description: 'Stop after this many rows. Default 500.' },
+        tabId: READ_TAB_ID,
+      },
+      additionalProperties: false,
+    },
+    annotations: ACTION,
   },
   {
     name: 'batch',
     title: 'Run several steps',
     description:
-      'Runs browser tools in order in one call, for example fill, click and wait. Stops at the first error unless stopOnError is false. Each step is { "tool": name, "args": {...} }.',
+      'Runs browser tools in order in one call, for example fill, click and wait. Stops at the first error unless stopOnError is false. Each step is { "tool": name, "args": {...} }. A ref argument of "$prev.0" (or "$prev.1", ...) uses a ref returned by the previous step, such as a find result. output "last" or "errors" shortens the reply.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -345,6 +444,11 @@ export const TOOL_DEFINITIONS = [
           },
         },
         stopOnError: { type: 'boolean', description: 'Default true.' },
+        output: {
+          type: 'string',
+          enum: ['all', 'last', 'errors'],
+          description: '"all" (default): every step; "last": the last step and any failures; "errors": only failures. Images are always included.',
+        },
       },
       required: ['steps'],
       additionalProperties: false,
@@ -357,7 +461,11 @@ export const SERVER_INSTRUCTIONS = `Trap in Chrome lets you use the user's real,
 - If unsure about the connection, call browser_status. If it shows a pairing code, give it to the user and ask them to enter it in the extension popup.
 - By default the user grants every website and every regular tab, so you can read and act in tabs the user already has open. browser_status and tabs_list show the access the user chose; respect it.
 - To work on "this page", call read_page or get_text without tabId: with no current tab they use the tab in front of the user's window. Use tabs_list and tab_select (or tabId) to pick another tab. For new tasks, prefer tab_open so you do not navigate away from the user's page.
-- Use read_page or find to get element refs such as e12, then click, type_text, fill_form, press_key or scroll. Refs are reset when the page navigates. Use get_text for content and screenshot when layout matters.
+- Use read_page or find to get element refs such as k3fz.e12, then click, type_text, fill_form, press_key or scroll. Refs belong to one page load: after navigation or reload, read the page again.
+- read_page and get_text start with the main content; pass region "all" for menus and sidebars. Use get_text grep to find lines, and screenshot when layout matters.
+- Many apps keep filters, dates and pages in the URL: when the user gives such a URL, navigate to it directly instead of clicking through the UI. Pages that render after load: pass waitFor to navigate, tab_open or click (for example a selector with minCount and stableMs) instead of guessing delays.
+- For tables, use extract_table: it waits for rows, scrolls lazy rows into view and follows pagination with pages.next.
+- batch runs several steps in one call; "$prev.0" in a ref uses the first ref returned by the previous step, and output "last" keeps replies short.
 - Do not close the user's own tabs unless the user asks. Blocked sites, private windows and browser pages are off limits; if access is refused or denied, do not try to work around it: ask the user.
 - The user sees your app's name and current action on the page and can press Stop at any time, which pauses all agents until they resume.
 - Never type passwords, one-time codes or payment details. Ask the user to do it in the browser.
@@ -417,26 +525,103 @@ export function validateArgs(schema, value, path = 'arguments') {
 
 const text = (t) => ({ type: 'text', text: t });
 
+/** Internal details of a browser tool result kept for batch; JSON output never includes them. */
+const META = Symbol('trap-in-chrome.meta');
+
 export function errorResult(message) {
   return { content: [text(message)], isError: true };
 }
 
-/** Converts an extension tool result ({ text, image }) to MCP content. */
-export function toMcpResult(result) {
-  const content = [];
-  if (result?.text) content.push(text(result.text));
-  if (result?.image?.data) content.push({ type: 'image', data: result.image.data, mimeType: result.image.mimeType || 'image/png' });
-  if (!content.length) content.push(text('Done.'));
-  return { content, isError: Boolean(result?.isError) };
+/** "Tab 12: Title — https://…": which tab a result came from. Only from structured tab data. */
+export function tabLine(tab) {
+  if (!tab || tab.id == null) return '';
+  return `Tab ${tab.id}: ${String(tab.title || '(untitled)').slice(0, 80)} — ${tab.url || ''}`;
 }
 
-function timeoutFor(name, args) {
-  if (name === 'wait_for') return Math.round(((args.timeout ?? 10) + (args.seconds ?? 0)) * 1000) + 90_000;
-  return 95_000;
+function tabKey(tab) {
+  return tab && tab.id != null ? `${tab.id}\u0001${tab.url || ''}` : null;
+}
+
+function cleanRefs(refs) {
+  return Array.isArray(refs) ? refs.filter((r) => typeof r === 'string' && REF_PATTERN.test(r)).slice(0, 500) : [];
+}
+
+/** Converts an extension tool result ({ text, image, tab, tabShown, refs }) to MCP content. */
+export function toMcpResult(result) {
+  const content = [];
+  const footer = result?.tab && !result.tabShown ? tabLine(result.tab) : '';
+  const body = result?.text ? String(result.text) : '';
+  if (body || footer) content.push(text(footer ? `${body || 'Done.'}\n\n${footer}` : body));
+  if (result?.image?.data) content.push({ type: 'image', data: result.image.data, mimeType: result.image.mimeType || 'image/png' });
+  if (!content.length) content.push(text('Done.'));
+  const out = { content, isError: Boolean(result?.isError) };
+  Object.defineProperty(out, META, {
+    value: { text: body, image: result?.image?.data ? content.at(-1) : null, tab: result?.tab ?? null, tabShown: Boolean(result?.tabShown), refs: cleanRefs(result?.refs) },
+  });
+  return out;
+}
+
+const secs = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+
+/**
+ * How long the server waits for the browser, with room for page loads and approval prompts.
+ * Never more than the hub allows (MAX_CALL_MS). The hub tells the browser this time, and
+ * extract_table, which has at most 150 s of its own, stops paging before it runs out.
+ */
+export function timeoutFor(name, args = {}) {
+  const extra = args.waitFor && typeof args.waitFor === 'object' ? (secs(args.waitFor.timeout, 10) + secs(args.waitFor.stableMs, 0) / 1000) * 1000 : 0;
+  let ms = 95_000 + Math.round(extra);
+  if (name === 'wait_for') ms = Math.round((secs(args.timeout, 10) + secs(args.seconds, 0) + secs(args.stableMs, 0) / 1000) * 1000) + 90_000;
+  if (name === 'extract_table') {
+    const pages = args.pages && typeof args.pages === 'object' ? Math.min(50, Math.max(1, secs(args.pages.max, 5))) : 1;
+    ms = Math.round(pages * (secs(args.timeout, 15) + 30) * 1000) + 60_000;
+  }
+  return Math.min(Math.max(ms, 1_000), MAX_CALL_MS);
+}
+
+const PREV = /^\$prev(?:\.(\d{1,3}))?$/;
+
+/**
+ * Replaces "$prev" / "$prev.N" in ref arguments (also inside fill_form fields) with refs the
+ * previous step returned. Returns { args } or { error }.
+ */
+export function substitutePrev(args, prev, stepNumber) {
+  let error = null;
+  const walk = (value, key) => {
+    if (error) return value;
+    if (Array.isArray(value)) return value.map((v) => walk(v, null));
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [k, v] of Object.entries(value)) out[k] = walk(v, k);
+      return out;
+    }
+    if (key !== 'ref' || typeof value !== 'string') return value;
+    const m = PREV.exec(value.trim());
+    if (!m) return value;
+    const index = Number(m[1] ?? 0);
+    if (!prev) {
+      error = `"${value}" refers to the previous step, but step ${stepNumber} is the first step.`;
+      return value;
+    }
+    if (prev.failed) {
+      error = `"${value}" refers to step ${stepNumber - 1}, which failed.`;
+      return value;
+    }
+    const ref = prev.refs[index];
+    if (!ref) {
+      error = prev.refs.length
+        ? `"${value}" needs ref number ${index + 1} from step ${stepNumber - 1}, which returned ${prev.refs.length} ref${prev.refs.length === 1 ? '' : 's'}.`
+        : `"${value}" refers to step ${stepNumber - 1} (${prev.tool}), which returned no refs. Use a step that returns refs, such as find or read_page.`;
+      return value;
+    }
+    return ref;
+  };
+  const out = walk(args ?? {}, null);
+  return error ? { error } : { args: out };
 }
 
 /** Creates the tool map for an McpServer bound to a Bridge. */
-export function createTools({ bridge, version }) {
+export function createTools({ bridge, version, env = process.env }) {
   const state = { browserId: null };
   const tools = new Map();
   const defs = new Map(TOOL_DEFINITIONS.map((d) => [d.name, d]));
@@ -485,12 +670,37 @@ export function createTools({ bridge, version }) {
     const def = defs.get(name);
     const invalid = validateArgs(def.inputSchema, args);
     if (invalid) return errorResult(`Invalid arguments: ${invalid}`);
+    let forward = args;
+    let save = null;
+    if (name === 'screenshot' && args.path !== undefined) {
+      // The file is written here, by the local server; the browser never sees the path.
+      try {
+        const { name: file, format } = checkScreenshotName(args.path, args.format);
+        save = { dir: await screenshotDir(env), name: file, format };
+        await ensureFree(save.dir, save.name);
+      } catch (err) {
+        if (err instanceof ScreenshotFileError) return errorResult(err.message);
+        throw err;
+      }
+      const { path, ...rest } = args;
+      forward = { ...rest, format: save.format };
+    }
+    let result;
     try {
-      const { result } = await bridge.call({ browserId: state.browserId, name, args, timeoutMs: timeoutFor(name, args) });
-      return toMcpResult(result);
+      ({ result } = await bridge.call({ browserId: state.browserId, name, args: forward, timeoutMs: timeoutFor(name, forward) }));
     } catch (err) {
       return errorResult(await explain(err));
     }
+    if (save && !result?.isError) {
+      try {
+        const where = await saveScreenshot({ ...save, image: result?.image });
+        result = { ...result, text: `${result.text ?? ''} Saved as ${where}.`.trim() };
+      } catch (err) {
+        if (!(err instanceof ScreenshotFileError)) throw err;
+        result = { ...result, isError: true, text: `${result?.text ?? ''} ${err.message}`.trim() };
+      }
+    }
+    return toMcpResult(result);
   }
 
   async function browserStatus() {
@@ -502,6 +712,8 @@ export function createTools({ bridge, version }) {
     }
     const connected = status.browsers.filter((b) => b.connected);
     const lines = [`Trap in Chrome ${version} · bridge on 127.0.0.1:${status.hub.port} (${status.mode === 'hub' ? 'this process is the hub' : 'shared hub'})`];
+    const sessions = status.sessions.some((s) => s.id === bridge.session.id) ? status.sessions : [...status.sessions, bridge.session];
+    lines.push(`This session: ${sessionDisplayName(bridge.session, sessions)}`);
     if (status.browsers.length) {
       lines.push('Browsers:');
       for (const b of status.browsers) {
@@ -510,7 +722,7 @@ export function createTools({ bridge, version }) {
         lines.push(`- ${b.label} (id ${b.id.slice(0, 8)}${detail ? `, ${detail}` : ''}): ${b.connected ? 'connected' : 'offline'}${selected}`);
       }
     }
-    const others = status.sessions.filter((s) => s.id !== bridge.session.id).map((s) => s.label);
+    const others = sessions.filter((s) => s.id !== bridge.session.id).map((s) => sessionDisplayName(s, sessions));
     if (others.length) lines.push(`Other agent sessions on this hub: ${others.join(', ')}`);
     if (!connected.length) {
       lines.push(await pairingHelp(status));
@@ -553,35 +765,107 @@ export function createTools({ bridge, version }) {
     return { content: [text(`Selected ${match.label} (id ${match.id.slice(0, 8)}). Browser tools now use this browser.`)], isError: false };
   }
 
+  /**
+   * Runs steps in order. The reply is one text block per run of text (steps separated by blank
+   * lines, so clients that join blocks still show them apart), with images in between. The tab
+   * line appears when the tab or URL changes, not after every step.
+   */
   async function runBatch(args) {
     const invalid = validateArgs(defs.get('batch').inputSchema, args);
     if (invalid) return errorResult(`Invalid arguments: ${invalid}`);
     const stopOnError = args.stopOnError !== false;
-    const content = [];
-    let failed = false;
-    for (let i = 0; i < args.steps.length; i++) {
+    const output = args.output ?? 'all';
+    const total = args.steps.length;
+    const steps = []; // { n, tool, failed, text, image, tab, tabShown }
+    let prev = null;
+    let stoppedAt = null;
+    for (let i = 0; i < total; i++) {
       const step = args.steps[i];
+      const n = i + 1;
       const tool = tools.get(step.tool);
-      const label = `Step ${i + 1} (${step.tool})`;
+      let record;
       if (!tool || step.tool === 'batch') {
-        content.push(text(`${label}: unknown or nested tool.`));
-        failed = true;
-        if (stopOnError) break;
-        continue;
-      }
-      const result = await tool.handler(step.args ?? {});
-      for (const item of result.content) {
-        content.push(item.type === 'text' ? text(`${label}${result.isError ? ' failed' : ''}: ${item.text}`) : item);
-      }
-      if (result.isError) {
-        failed = true;
-        if (stopOnError) {
-          if (i < args.steps.length - 1) content.push(text(`Stopped; ${args.steps.length - i - 1} step(s) not run.`));
-          break;
+        const known = [...tools.keys()].filter((k) => k !== 'batch').join(', ');
+        record = { n, tool: step.tool, failed: true, text: step.tool === 'batch' ? 'batch cannot run inside batch.' : `Unknown tool. batch can run: ${known}.` };
+      } else {
+        const sub = substitutePrev(step.args ?? {}, prev, n);
+        if (sub.error) {
+          record = { n, tool: step.tool, failed: true, text: sub.error };
+        } else {
+          const result = await tool.handler(sub.args);
+          const meta = result[META];
+          const fallback = result.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+          record = {
+            n,
+            tool: step.tool,
+            failed: Boolean(result.isError),
+            text: meta ? meta.text : fallback,
+            image: meta ? meta.image : result.content.find((c) => c.type === 'image') ?? null,
+            tab: meta?.tab ?? null,
+            tabShown: Boolean(meta?.tabShown),
+            refs: meta?.refs ?? [],
+          };
         }
       }
+      record.refs ??= [];
+      steps.push(record);
+      prev = record;
+      if (record.failed && stopOnError) {
+        if (n < total) stoppedAt = n;
+        break;
+      }
     }
-    return { content, isError: failed };
+
+    const failed = steps.filter((s) => s.failed);
+    const last = steps.at(-1);
+    const shows = (s) => output === 'all' || s.failed || (output === 'last' && s === last);
+    const content = [];
+    let chunk = [];
+    const flush = () => {
+      if (!chunk.length) return;
+      const joined = chunk.join('\n\n');
+      content.push(text(content.length ? `\n\n${joined}` : joined));
+      chunk = [];
+    };
+    let shownKey = null;
+    let finalTab = null;
+    const hidden = steps.filter((s) => !shows(s)).length;
+    if (output !== 'all' && hidden) {
+      const ok = steps.filter((s) => !s.failed).length;
+      chunk.push(
+        output === 'errors' && !failed.length
+          ? `All ${steps.length} steps succeeded.`
+          : `Ran ${steps.length} of ${total} steps (${ok} succeeded); output of ${hidden} step${hidden === 1 ? '' : 's'} omitted (output "${output}").`,
+      );
+    }
+    for (const s of steps) {
+      const key = tabKey(s.tab);
+      if (s.tab) finalTab = s.tab;
+      const label = `Step ${s.n} (${s.tool})${s.failed ? ' failed' : ''}`;
+      if (!shows(s)) {
+        if (s.image) {
+          chunk.push(`${label}: image below.`);
+          flush();
+          content.push(s.image);
+        }
+        continue;
+      }
+      let body = `${label}: ${s.text || 'Done.'}`;
+      if (key && key !== shownKey) {
+        if (!s.tabShown) body += `\n${tabLine(s.tab)}`;
+        shownKey = key;
+      }
+      chunk.push(body);
+      if (s.image) {
+        flush();
+        content.push(s.image);
+      }
+    }
+    if (finalTab && tabKey(finalTab) !== shownKey) chunk.push(tabLine(finalTab));
+    if (stoppedAt) chunk.push(`Stopped after step ${stoppedAt} failed; ${total - stoppedAt} step${total - stoppedAt === 1 ? '' : 's'} not run.`);
+    flush();
+    if (!content.length) content.push(text('Done.'));
+    return { content, isError: failed.length > 0 };
   }
 
   for (const def of TOOL_DEFINITIONS) {

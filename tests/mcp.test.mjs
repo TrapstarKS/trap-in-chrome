@@ -106,7 +106,8 @@ test('MCP stdio server: handshake, tools, pairing and routing to a browser', asy
 
     assert.deepEqual((await server.request('ping', {})).result, {});
     const list = await server.request('tools/list', {});
-    assert.ok(list.result.tools.length >= 18);
+    assert.ok(list.result.tools.length >= 20);
+    assert.ok(list.result.tools.some((t) => t.name === 'extract_table'));
     assert.ok(list.result.tools.every((t) => !('browser' in t)));
 
     const unknown = await server.request('nope/method', {});
@@ -153,7 +154,7 @@ test('MCP stdio server: handshake, tools, pairing and routing to a browser', asy
     const batchText = batch.result.content.map((c) => c.text).join('\n');
     assert.match(batchText, /Step 1 \(read_page\): ran read_page/);
     assert.match(batchText, /Step 2 \(click\) failed/);
-    assert.match(batchText, /1 step\(s\) not run/);
+    assert.match(batchText, /Stopped after step 2 failed; 1 step not run\./);
 
     const connected = await server.request('tools/call', { name: 'browser_status', arguments: {} });
     assert.match(connected.result.content[0].text, /Test Chrome .*connected/);

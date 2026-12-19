@@ -212,14 +212,14 @@ export function activityText(tool, args = {}) {
       if (args.action === 'forward') return 'Going forward';
       if (args.action === 'reload') return 'Reloading the page';
       return `Loading ${host(args.url)}`;
+    case 'get_text':
+      return args.grep ? `Searching the text for “${q(args.grep, 30)}”` : 'Reading the text';
     case 'tab_select':
       return 'Switching to this tab';
     case 'read_page':
       return 'Reading the page';
     case 'find':
       return args.query ? `Looking for “${q(args.query)}”` : 'Looking for elements';
-    case 'get_text':
-      return 'Reading the text';
     case 'click':
       return 'Clicking';
     case 'hover':
@@ -237,6 +237,8 @@ export function activityText(tool, args = {}) {
       return 'Waiting for the page';
     case 'screenshot':
       return 'Taking a screenshot';
+    case 'extract_table':
+      return args.pages?.next ? 'Reading a table, page by page' : 'Reading a table';
     default:
       return 'Working';
   }
@@ -250,6 +252,20 @@ export function displayOrigin(origin) {
   } catch {
     return String(origin);
   }
+}
+
+/**
+ * Short, stable suffix that tells sessions with the same app name apart ("Claude Code · k3f9").
+ * The server computes the same value (server/src/client-name.js).
+ */
+export function shortSessionId(id) {
+  let h = 0x811c9dc5;
+  const s = String(id ?? '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36).padStart(4, '0').slice(-4);
 }
 
 export function cleanLabel(value, max = 48) {

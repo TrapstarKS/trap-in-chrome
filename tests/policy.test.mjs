@@ -127,4 +127,7 @@ test('activity text describes the action without page data', async () => {
   assert.equal(activityText('screenshot'), 'Taking a screenshot');
   assert.equal(activityText('wait_for', { text: 'x'.repeat(80) }).length <= 55, true);
   assert.equal(activityText('mystery'), 'Working');
+  assert.equal(activityText('extract_table', {}), 'Reading a table');
+  assert.equal(activityText('extract_table', { pages: { next: 'Next' } }), 'Reading a table, page by page');
+  assert.match(activityText('get_text', { grep: 'x'.repeat(80) }), /^Searching the text for “x{1,30}/);
 });

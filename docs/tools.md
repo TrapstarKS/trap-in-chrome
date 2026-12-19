@@ -2,7 +2,7 @@
 
 All tools return text. `screenshot` also returns an image. Errors come back as tool results with `isError: true` and a message the agent can act on.
 
-Page tools accept an optional `tabId`; without it they act on the session's current tab. Passing a `tabId` makes that tab current. Each page result ends with a line naming the tab, its title and URL.
+Page tools accept an optional `tabId`; without it they act on the session's current tab. Passing a `tabId` makes that tab current. Page results end with a line naming the tab, its title and URL (`Tab 12: Title — https://…`). The MCP server adds it from structured data sent by the extension, never from page text. `navigate` and `tab_open` name the tab in their first sentence instead.
 
 **Which tabs.** By default the user grants every regular tab and every website they have not blocked. Agents can then use tabs the user already had open, in any normal window, without prompts. The user can restrict agents to tabs they open and tabs the user shares, and make new sites wait for approval. `browser_status` and `tabs_list` start with a line describing the access in force.
 
@@ -10,13 +10,21 @@ Page tools accept an optional `tabId`; without it they act on the session's curr
 
 **Always off limits.** Blocked sites, private windows, popup and app windows, browser pages and other sessions' tabs.
 
-**Refs.** `read_page` and `find` label elements with refs such as `e12`. Refs stay valid while the page is loaded, even if the DOM changes around them. They are cleared on navigation. Use them with `click`, `hover`, `type_text`, `fill_form`, `press_key`, `scroll`, `wait_for`, `screenshot`, `get_text` and `read_page`.
+**Refs.** `read_page`, `find` and other tools label elements with refs such as `k3fz.e12`: a short id of the page load, then the element number. Refs stay valid while the page is loaded, even if the DOM changes around them. After a reload or navigation, or in another tab, a ref fails with a message that says so; read the page again for fresh refs. Use refs with `click`, `hover`, `type_text`, `fill_form`, `press_key`, `scroll`, `wait_for`, `screenshot`, `get_text`, `read_page` and `extract_table`.
+
+**Waiting for content.** Many pages render after they load. `navigate`, `tab_open`, `click`, `press_key` and `scroll` accept `waitFor`, an object with the condition fields of `wait_for` (`text`, `textGone`, `selector`, `state`, `minCount`, `stableMs`, `timeout`). Prefer it over fixed delays:
+
+```json
+{ "url": "https://reports.example.com/sales?from=2026-12-01&to=2026-12-18", "waitFor": { "selector": "table tbody tr", "minCount": 10, "stableMs": 500 } }
+```
+
+Many apps keep filters, dates and page numbers in the URL. When the user gives such a URL, navigating to it directly is faster and more reliable than repeating the clicks.
 
 ## Connection
 
 ### `browser_status`
 
-Shows the bridge, paired browsers (connected or offline), other agent sessions, and this session's tabs. When no browser is connected, it returns a pairing code for the user. No arguments.
+Shows the bridge, paired browsers (connected or offline), this session's name, other agent sessions, and this session's tabs. Sessions of apps with the same name get a short id: `Claude Code · k3f9`. When no browser is connected, it returns a pairing code for the user. No arguments.
 
 ### `browser_select`
 
@@ -47,12 +55,15 @@ Tabs for Claude Code (* = current):
 
 Blocked tabs show no title or URL. In "ask" mode, a tab on a site the user has not approved shows only its origin, and `query` matches only that origin.
 
+A last line says what was left out and why, for example `Not listed: 2 tabs of other agent sessions (Codex: 2); 3 browser pages (new tab, settings and similar).` Tabs in private windows are never listed or counted. When an AI app's server process ends, the tabs that session opened become the user's tabs again: they stay open and can be used by other sessions.
+
 ### `tab_open`
 
 | Argument | Type | Description |
 | --- | --- | --- |
 | `url` | string | http(s) URL. A bare domain becomes `https://…`, and `localhost:3000` becomes `http://…`. |
 | `background` | boolean | Do not bring the tab to the front. Default `false`. |
+| `waitFor` | object | After the load, wait for this condition (see **Waiting for content**). |
 
 The tab joins the session's tab group and becomes current. If the site is new, the user is asked first.
 
@@ -82,9 +93,10 @@ Closes tabs the agent opened. For tabs the user shared, it only stops using them
 | --- | --- | --- |
 | `url` | string | URL to load. Opens a tab if the session has none. |
 | `action` | `back` \| `forward` \| `reload` | History navigation instead of `url`. |
+| `waitFor` | object | After the load, wait for this condition (see **Waiting for content**). |
 | `tabId` | integer | Target tab. |
 
-Waits for the page to load (up to 25 s) and reports the final URL and title. Navigation never falls back to the tab in front: without a current tab or `tabId`, `url` opens a new agent tab. A blocked destination is refused. In "ask" mode, a new site, including one reached by a redirect, needs the user's approval.
+Waits for the page to load (up to 25 s), then for `waitFor`, and reports the final URL and title: `Loaded https://example.com/ in tab 12. Title: "Example Domain".` Without `waitFor`, a title that is still the URL or "Loading…" gets up to 1.5 s to settle, since single-page apps set it late. If the page loads but `waitFor` fails, the result is an error that says so. Navigation never falls back to the tab in front: without a current tab or `tabId`, `url` opens a new agent tab. A blocked destination is refused. In "ask" mode, a new site, including one reached by a redirect, needs the user's approval.
 
 ## Reading
 
@@ -94,63 +106,131 @@ Waits for the page to load (up to 25 s) and reports the final URL and title. Nav
 | --- | --- | --- |
 | `filter` | `all` \| `interactive` | `interactive` lists only controls and headings. Default `all`. |
 | `ref` | string | Read only inside this element. |
+| `region` | `main` \| `all` | `main` (default) shows open dialogs and the main content first, then the rest under "Outside main:", with large menus and sidebars collapsed. `all` keeps document order and collapses nothing. |
 | `maxChars` | integer | Output budget, 1000–100000. Default 20000. |
 
 Example output:
 
 ```text
 Page: "Sign in" https://example.com/login
-- banner
-  - link "Home" [ref=e1] -> /
-- main
-  - heading "Sign in" [ref=e2] [level=1]
+Main content first; large navigation and sidebars are collapsed. Pass region "all" for document order with nothing collapsed.
+- main [ref=k3fz.e2]
+  - heading "Sign in" [ref=k3fz.e3] [level=1]
   - form
-    - textbox "Email" [ref=e3] required type=email value=""
-    - textbox "Password" [ref=e4] required type=password value=""
-    - checkbox "Remember me" [ref=e5] unchecked
-    - combobox "Language" [ref=e6] value="English" options=["English", "Deutsch", "Español"]
-    - button "Sign in" [ref=e7]
-  - paragraph [ref=e8]: Forgot your password? Reset it from the help page.
+    - textbox "Email" [ref=k3fz.e4] required type=email value=""
+    - textbox "Password" [ref=k3fz.e5] required type=password value=""
+    - checkbox "Remember me" [ref=k3fz.e6] unchecked
+    - combobox "Language" [ref=k3fz.e7] value="English" options=["English", "Deutsch", "Español"]
+    - button "Sign in" [ref=k3fz.e8]
+Outside main:
+- banner
+  - link "Home" [ref=k3fz.e1] -> /
+- navigation "Docs" [ref=k3fz.e9] (collapsed: 48 links, 2 buttons; pass this ref to read it)
 ```
 
-The outline includes open and closed shadow DOM and same-origin iframes. Hidden elements are skipped. Password and payment field values are always masked.
+The outline includes open and closed shadow DOM and same-origin iframes. Hidden elements are skipped. Password and payment field values are always masked. When the output is cut at `maxChars`, the note lists the refs of the sections that were left out, so you can read one with `ref`.
 
 ### `find`
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `query` | string | Words matched against names, labels, placeholders, text and role words ("button", "link", "field"). |
+| `query` | string | Words matched against names, labels, placeholders, text and role words ("button", "link", "field", "checkbox", "menu item"). |
 | `selector` | string | CSS selector instead of `query`. It reaches into shadow roots and same-origin frames. |
 | `limit` | integer | 1–50. Default 10. |
 
 ```text
 Matches for "search box":
-- searchbox "Search docs" [ref=e31] placeholder="Search…"
-- button "Search" [ref=e32]
+- searchbox "Search docs" [ref=k3fz.e31] placeholder="Search…"
+- button "Search" [ref=k3fz.e32]
 ```
 
-Results outside the viewport are marked `(offscreen)`.
+Results outside the viewport are marked `(offscreen)`. With role words and a name, such as "Apply button", the name must match: other buttons are not listed. Role words alone ("checkbox") list elements of that role. When nothing matches, the result lists unnamed controls in view (icon buttons and the like) with their refs and positions.
 
 ### `get_text`
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `ref` | string | Only text inside this element. |
+| `ref` | string | Only text inside this element. Overrides `region`. |
+| `region` | `main` \| `all` | `main` (default): the main content (`role="main"` or `<main>`), or the page without navigation, sidebars and trees when there is none. `all`: the whole page. |
+| `grep` | string | Only lines matching this case-insensitive pattern (a regular-expression subset, below), at most 200 characters. |
+| `context` | integer | Lines of context around each `grep` match, 0–10. Default 0. |
+| `near` | string | Start at the first occurrence of this text. |
 | `links` | boolean | Render links as `[text](url)`. Default `false`. |
 | `offset` | integer | Character offset to continue from. |
 | `maxChars` | integer | 500–100000. Default 15000. |
 
 Returns headings as `#`, list items as `-`, and table rows as `| a | b |`. Long pages end with a note giving the next `offset`.
 
+Tables skip hidden text and empty rows. Image alt text that repeats the cell text appears once. Trend icons become ↑ or ↓ only when their label, title, class or `data-testid` says so unambiguously; other icons next to numbers show as `[icon]`, and a direction is never guessed. A percent badge and the value are separated by ` · `, whichever comes first and even when the page puts no space between them: `89 · ↓40.3%`, `↓40.3% · 89`, `↑>1,000.0% · 12,345`. When rows are still empty because they load on scroll, a note gives the ref of the first one; `extract_table` loads them for you.
+
+With `grep`, each match is shown with its line number and offset (pass the offset to read around it):
+
+```text
+2 matching lines for /order #100[12]/i in the main content:
+--- line 47 (offset 632)
+  | --- | --- |
+> | Order #1001 | 1,250.00 |
+> | Order #1002 | 1,260.00 |
+  | Order #1003 | 1,270.00 |
+```
+
+`grep` runs its own matcher, not the browser's regular-expression engine, so no pattern can backtrack: each line takes time proportional to its length times the pattern size, and the time limit (about 1 s per call) is checked while matching. Supported:
+
+- literal text (matched case-insensitively), `.`, `\d \D \w \W \s \S`, `\b \B`, `\t \n \r \f \v \0 \xHH \uHHHH \u{H…}`, `\p{…} \P{…}` and other escaped punctuation such as `\.` or `\$`;
+- classes such as `[a-z0-9_]`, `[^,]`, `[\w-]`;
+- `^` and `$` (start and end of a line), groups `( )`, `(?: )` and `(?<name> )`, alternatives `|`;
+- repeats `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (counts up to 1000; lazy forms such as `*?` find the same lines).
+
+Back-references (`\1`, `\k<name>`) and lookahead or lookbehind (`(?=…)`, `(?<!…)`) are refused with an explanation, as are patterns that grow past 2000 states once `{n,m}` copies are counted. When the time limit ends the search, the result says how many lines were searched.
+
+### `extract_table`
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `selector` | string | CSS selector of the table or grid (or of an element containing one). Default: every visible table and grid, in page order. |
+| `ref` | string | The table, or an element inside it. |
+| `index` | integer | Which match, from 0. Default 0. |
+| `scrollIntoView` | boolean | Scroll the table, and rows that are still empty, into view so lazy content loads. Default `true`. |
+| `waitRows` | integer | Wait until the table has at least this many data rows. Default 1. |
+| `timeout` | number | Seconds to wait for rows, per page, 0.5–60. Default 15. |
+| `format` | `json` \| `csv` | Default `json`. |
+| `pages` | object | `{ "next": "Next page", "max": 5 }`: the exact name of the next-page button or link, and the page limit (default 5, at most 50). |
+| `maxRows` | integer | Stop after this many rows, 1–5000. Default 500. |
+
+Reads HTML tables and ARIA grids (`role="grid"`, `role="table"`, `role="treegrid"`). The first line summarizes; JSON keeps one row per line:
+
+```text
+Table "Orders" [ref=k3fz.e40]: 12 rows × 3 columns from 3 pages, complete.
+{"columns":["Order","Total","Change"],"rows":[
+{"Order":"Order #1001","Total":1250,"Change":{"value":89,"delta":"-40.3%"}},
+…
+],"pages":3,"complete":true}
+```
+
+- Numbers are converted only when unambiguous: `1,234.5` → `1234.5`, `(1,200)` → `-1200`, `$89` → `89`. With a page language that writes decimal commas (`de`, `pt-BR`, …), `1.234,5` → `1234.5`. Codes with leading zeros, versions, dates and ambiguous values such as `1,5` on an English page stay text. Empty cells are `null`, never `0`.
+- A value with a percent change, before or after it, becomes `{ "value": 89, "delta": "-40.3%" }`. The sign comes from the text or a trend arrow; without either, the delta has no sign, and an unnamed icon stays visible (`"[icon] 7.5%"`). Qualifiers and grouping are kept: `↑ >1,000.0% 12,345` → `{ "value": 12345, "delta": ">+1,000.0%" }`. A bare percent before a number with no arrow, sign or qualifier (`40% 3`) stays text.
+- Column names are kept unique: an empty header becomes `Column 3`, a repeated one `Visits (2)`, so no column is lost.
+- With `pages`, the tool clicks the control named exactly `next` that is nearest to the table, waits for the table to change, and repeats until the control is disabled or missing or `max` pages were read. Before each click it checks again that the tab is still in scope, on an allowed site and not paused. If the table is gone, it stops without clicking anything. A page that does not change stops the run, and a page whose rows equal an earlier page (pages that wrap around, or a reload with the same rows) is not added again. At `maxRows` or `pages.max` it only checks whether the next control is still enabled, without clicking it. A control that navigates to a new URL works with `selector`, not `ref`.
+- One call has at most 150 s in all, and less when the MCP server waits less; pages that do not fit are left out with a note.
+- `complete` is `false` when rows stayed empty, fewer than `waitRows` rows (or none) appeared, `maxRows` or `pages.max` cut the run while more was available, the table did not change or repeated, time ran out, or the user paused agents; `notes` say why. In CSV, notes come on the line before the header.
+- Grids that render only the rows in view are detected when they say so: `aria-rowcount` larger than the rows in the page, or gaps in `aria-rowindex`. The result is then marked incomplete; filter the grid, or scroll it and extract again. A grid that recycles rows without these attributes cannot be told apart from a short table.
+- Work is bounded: at most 5000 rows, 200 columns and 2000 characters per cell, and about 3 MB of text per call.
+- CSV fields that a spreadsheet would run as formulas (`=`, `+`, `-`, `@` followed by text) are prefixed with `'`.
+
 ### `screenshot`
 
 | Argument | Type | Description |
 | --- | --- | --- |
 | `ref` | string | Capture only this element (scrolled into view). |
-| `format` | `jpeg` \| `png` | Default `jpeg`. |
+| `clip` | object | `{ "x", "y", "width", "height" }` in CSS pixels of the viewport: capture only this rectangle. Not with `ref`. |
+| `format` | `jpeg` \| `png` | Default `jpeg`, or the format of `path`. |
 | `quality` | integer | JPEG quality 10–100. Default 75. |
+| `focus` | boolean | Default `true`: bring the tab to the front if needed. `false` returns an error instead when the tab is not showing. |
+| `path` | string | Also save the image under this file name in the folder the user configured (see below). |
 
-Captures the visible viewport. The image uses CSS pixels and is scaled down so the longest side is at most 1568 px. The tab is brought to the front of its own window first; other windows are not touched. The on-page activity indicator is hidden during capture, so it never appears in the image. Visible content is not redacted. A tab switch during capture discards the image.
+Captures the visible viewport. The image uses CSS pixels and is scaled down so the longest side is at most 1568 px. `click` coordinates measured in a scaled or clipped image are converted automatically. The text reports the scroll position of the window and of the main scroll container. The tab is brought to the front of its own window first unless `focus` is `false`; other windows are not touched.
+
+**Saving to a file.** `path` works only when the user starts the MCP server with `TRAP_IN_CHROME_SCREENSHOT_DIR` set to a folder. It takes a plain file name such as `checkout.png` (letters, digits, spaces, dots, dashes and underscores, ending in `.png`, `.jpg` or `.jpeg`); folders, `..` and absolute paths are refused. Existing files and links are never overwritten. The server writes the file itself after checking that the data is an image of the right format; the browser never sees the path. The image is still returned inline. The on-page activity indicator is hidden during capture, so it never appears in the image. Visible content is not redacted. A tab switch during capture discards the image.
 
 ## Acting
 
@@ -163,8 +243,9 @@ Captures the visible viewport. The image uses CSS pixels and is scaled down so t
 | `button` | `left` \| `right` \| `middle` | Default `left`. |
 | `clickCount` | integer | `2` for a double click. |
 | `modifiers` | array | Any of `Alt`, `Control`, `Meta`, `Shift`. |
+| `waitFor` | object | Afterwards, wait for this condition (see **Waiting for content**). |
 
-The element is scrolled into view, then receives pointer and mouse events and a click. If another element covers it, the result says so. Links with `target="_blank"` (and Ctrl, Meta or middle clicks) open in a new agent tab, which becomes current. The result reports any navigation or new tab.
+The element is scrolled into view, then receives pointer and mouse events and a click. If another element covers it, the result says so. Links with `target="_blank"` (and Ctrl, Meta or middle clicks) open in a new agent tab, which becomes current. The result names the control as it was before the click and reports what changed: `Clicked menuitemcheckbox "Show totals" [ref=k3fz.e14] unchecked; it is now checked.`, `… it is now disabled`, `… it was removed from the page`, and any navigation or new tab.
 
 ### `hover`
 
@@ -185,7 +266,7 @@ Works with inputs, text areas and `contenteditable` editors. Typing goes through
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `fields` | array, required | `[{ "ref": "e3", "value": … }]`, up to 50 items. |
+| `fields` | array, required | `[{ "ref": "k3fz.e3", "value": … }]`, up to 50 items. |
 
 Values by control type:
 
@@ -205,6 +286,7 @@ Fields are filled in order. On failure, the result lists the fields that were fi
 | `keys` | string, required | Key names or combos separated by spaces: `Enter`, `Tab`, `Shift+Tab`, `Escape`, `Backspace`, `ArrowDown`, `PageDown`, `Home`, `F5`, `Control+A`, `a`. |
 | `ref` | string | Focus this element first. |
 | `repeat` | integer | Repeat the whole sequence, 1–50. |
+| `waitFor` | object | Afterwards, wait for this condition (see **Waiting for content**). |
 
 The tool dispatches keyboard events, then performs the usual browser default when the page does not cancel it:
 
@@ -225,22 +307,29 @@ Clipboard shortcuts are not performed.
 | `direction` | `up` \| `down` \| `left` \| `right` | Default `down`. |
 | `amount` | integer | Pixels. Default 80% of the visible size. |
 | `ref` | string | Scroll inside this element's scroll container. With no direction, scroll the element into view. |
+| `waitFor` | object | Afterwards, wait for this condition, for example rows that load on scroll. |
 
-Reports the position, the percentage scrolled and whether the end was reached.
+Without `ref`, scrolls the window, or the main scroll container when the window does not scroll (apps with a scrolling panel). Reports what scrolled, the position, the percentage and whether the end was reached, for example `Scrolled down 650px in main [ref=k3fz.e1]. Scroll container main [ref=k3fz.e1]: 650 of 3303 px (20%). Window: does not scroll.`
 
 ### `wait_for`
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `text` | string | Wait until the page text contains it (case-insensitive). |
-| `textGone` | string | Wait until it disappears. |
+| `text` | string | Wait until the text appears (case-insensitive). With `selector` or `ref`, only inside the matching element. |
+| `textGone` | string | Wait until it disappears (inside `selector` or `ref` when given). |
 | `selector` | string | Wait for a CSS selector to match. |
 | `ref` | string | Wait for an element. |
-| `state` | `visible` \| `hidden` | For `selector` and `ref`. Default `visible`. |
+| `state` | `visible` \| `inViewport` \| `hidden` | For `selector` and `ref`. `visible`: rendered, possibly scrolled out of view. `inViewport`: rendered and on screen, not cut off by a scrolling panel, an `overflow` clip or a frame. Default `visible`. |
+| `minCount` | integer | With `selector`: at least this many matches, 1–1000. |
+| `stableMs` | integer | Also wait until the matched elements have held with no changes inside them for this long, 0–10000 ms. Changes next to them (a ticking clock, an animation) do not count; a match that is replaced, added or removed does. |
 | `seconds` | number | Plain delay (0–30 s) when no condition is given. |
 | `timeout` | number | Seconds before giving up, 0.5–60. Default 10. |
 
-If the page navigates while waiting, the wait continues on the new page.
+If the page navigates while waiting, the wait continues on the new page (not with `ref`, which belongs to the old page). Pressing Stop ends the wait. On timeout, the result says what was found instead:
+
+```text
+Timed out after 1 s waiting for "#card-a". "#card-a" matches 1 element (1 visible). None contains "Ready". "Ready" does appear elsewhere on the page, outside "#card-a"; the wait only counts text inside it.
+```
 
 ### `batch`
 
@@ -248,16 +337,23 @@ If the page navigates while waiting, the wait continues on the new page.
 | --- | --- | --- |
 | `steps` | array, required | Up to 25 `{ "tool": "...", "args": { … } }` items. |
 | `stopOnError` | boolean | Default `true`. |
+| `output` | `all` \| `last` \| `errors` | `all` (default): every step. `last`: the last step and any failures. `errors`: failures only. Images are always included. |
 
 ```json
 {
   "steps": [
-    { "tool": "fill_form", "args": { "fields": [{ "ref": "e3", "value": "ada@example.com" }] } },
-    { "tool": "click", "args": { "ref": "e7" } },
-    { "tool": "wait_for", "args": { "text": "Welcome" } }
-  ]
+    { "tool": "find", "args": { "query": "Email field" } },
+    { "tool": "fill_form", "args": { "fields": [{ "ref": "$prev.0", "value": "ada@example.com" }] } },
+    { "tool": "find", "args": { "query": "Sign in button" } },
+    { "tool": "click", "args": { "ref": "$prev.0", "waitFor": { "text": "Welcome" } } }
+  ],
+  "output": "last"
 }
 ```
+
+`"$prev.0"` in a `ref` argument (also inside `fill_form` fields) is the first ref the previous step returned, `"$prev.1"` the second, and so on. The refs come from the tool's structured result, such as `find` matches or the elements a wait found, never from page text. If the previous step failed or returned too few refs, the step fails with an explanation.
+
+Steps are separated by blank lines. The tab line appears once, and again only when the tab or URL changes.
 
 ## Errors the agent should expect
 
@@ -268,6 +364,7 @@ If the page navigates while waiting, the wait continues on the new page.
 | "… is not available to this session" | The reason follows: blocked site, private window, browser page, another session's tab, or (restricted access) not opened by the agent or shared by the user. |
 | "… is the user's own tab, so it was left open" | `tab_close` on a user tab. Close it only if the user asked, with `tabId` and `force: true`. |
 | "No current tab" | Action tools need `tab_select`, `tab_open` or a `tabId` first. |
-| "Element eN is no longer on the page" | Call `read_page` or `find` again. |
+| "Element … is no longer on the page" | Call `read_page` or `find` again. |
+| "Ref … comes from another page or an earlier load of this page" / "Ref … is from tab N" | The page reloaded or navigated, or the ref belongs to another tab. Read the page again, or pass that `tabId`. |
 | "The user paused agent control" / "The user paused all agents" | The user pressed Stop or the toolbar switch. Wait for the user to resume. |
 | "Only http and https pages can be used" | Browser pages, files and data URLs are out of scope. |

@@ -6,7 +6,7 @@
 
 <p align="center">
   Control Chrome, Opera GX and Firefox from an MCP client on your computer.<br>
-  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">19 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">20 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 ---
@@ -58,10 +58,10 @@ Download **one browser package** and **the MCP server** from the [latest release
 
 | File | For |
 | --- | --- |
-| [`trap-in-chrome-chromium-0.2.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.2.0/trap-in-chrome-chromium-0.2.0.zip) | Chrome, Opera GX and other Chromium browsers |
-| [`trap-in-chrome-firefox-0.2.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.2.0/trap-in-chrome-firefox-0.2.0.zip) | Firefox |
-| [`trap-in-chrome-mcp-0.2.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.2.0/trap-in-chrome-mcp-0.2.0.zip) | The MCP server (all platforms) |
-| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.2.0/SHA256SUMS.txt) | Checksums |
+| [`trap-in-chrome-chromium-0.3.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/trap-in-chrome-chromium-0.3.0.zip) | Chrome, Opera GX and other Chromium browsers |
+| [`trap-in-chrome-firefox-0.3.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/trap-in-chrome-firefox-0.3.0.zip) | Firefox |
+| [`trap-in-chrome-mcp-0.3.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/trap-in-chrome-mcp-0.3.0.zip) | The MCP server (all platforms) |
+| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/SHA256SUMS.txt) | Checksums |
 
 To verify just the files you downloaded, compare `shasum -a 256 *.zip` on macOS, `sha256sum *.zip` on Linux or `Get-FileHash *.zip` in PowerShell with the entries in `SHA256SUMS.txt`.
 
@@ -77,7 +77,7 @@ Then pin the extension so its toolbar button stays visible.
 
 ### 3. Add the MCP server to your AI app
 
-Unzip `trap-in-chrome-mcp-0.2.0.zip` to a permanent location. The server has no dependencies. Print a ready-made config with absolute paths:
+Unzip `trap-in-chrome-mcp-0.3.0.zip` to a permanent location. The server has no dependencies. Print a ready-made config with absolute paths:
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -133,6 +133,8 @@ Some things never change with these settings:
 - An agent session never sees another session's tabs.
 - `tab_close` only closes tabs the agent opened. It leaves your own tabs open unless the agent names the exact tab and passes `force: true`, which it should do only when you ask.
 
+**Upgrading to 0.3.** Update the extension and the MCP server together. Element refs now look like `k3fz.e12`, and `read_page` and `get_text` start with the main content (pass `region: "all"` for menus and sidebars). See the [changelog](CHANGELOG.md).
+
 **Upgrading from 0.1.** If you never saved settings in 0.1, the update switches you to full access, and the popup tells you so once. If you saved settings in 0.1 (for example, you chose "always allow" or blocked a site), those choices are kept and agents stay limited to their own tabs and tabs you share. The popup's **Review access** button takes you to the new options.
 
 ## Tools
@@ -145,19 +147,20 @@ Some things never change with these settings:
 | `tab_open` | Opens a tab in the agent's tab group, optionally with a URL. |
 | `tab_select` | Makes any available tab the current one, including tabs you opened. |
 | `tab_close` | Closes an agent tab. Leaves your own tabs open unless asked explicitly. |
-| `navigate` | Loads a URL, or goes back, forward or reloads. Reports redirects. |
-| `read_page` | Returns a compact accessibility outline with element refs like `e12`. |
-| `find` | Finds elements by words such as "search box" or by CSS selector. |
-| `get_text` | Returns readable page text as light Markdown, paginated. |
-| `click` | Clicks by ref or by screenshot coordinates. Handles new tabs and navigation. |
+| `navigate` | Loads a URL, or goes back, forward or reloads. Reports redirects and can wait for content that renders late. |
+| `read_page` | Returns a compact accessibility outline with element refs like `k3fz.e12`, main content first. |
+| `find` | Finds elements by words such as "Apply button" or by CSS selector. |
+| `get_text` | Returns readable text of the main content as light Markdown, paginated, or only lines matching `grep`. |
+| `extract_table` | Reads a table or grid as JSON or CSV, with lazy rows, numbers and pagination. |
+| `click` | Clicks by ref or by screenshot coordinates. Reports how the control changed, new tabs and navigation. |
 | `hover` | Sends pointer events to an element. |
 | `type_text` | Types into inputs, text areas and rich editors. |
 | `fill_form` | Sets many fields in one call: text, selects, checkboxes, radios, dates. |
 | `press_key` | Presses keys and combos such as `Enter`, `Tab` or `Control+A`. |
-| `scroll` | Scrolls the page or an element, or scrolls an element into view. |
-| `wait_for` | Waits for text, an element, or a delay. |
-| `screenshot` | Captures the viewport or one element as JPEG or PNG. |
-| `batch` | Runs several steps in one call. |
+| `scroll` | Scrolls the page, an app's scrolling panel or an element, or scrolls an element into view. |
+| `wait_for` | Waits for text (inside an element if given), a number of matches, stable content, or a delay. |
+| `screenshot` | Captures the viewport, one element or a rectangle as JPEG or PNG; can save to a folder you configure. |
+| `batch` | Runs several steps in one call, passing refs between steps (`$prev.0`), with short output if wanted. |
 
 Full parameters and examples: [docs/tools.md](docs/tools.md).
 
@@ -179,7 +182,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Loopback only.** The bridge listens on `127.0.0.1`. It rejects web-page origins, unexpected `Host` headers (DNS rebinding) and unauthenticated clients.
 - **Pairing.** One-time 8-character codes expire after 10 minutes and burn after 5 wrong attempts. Both sides prove they know the code before a key is issued.
 - **Access you choose.** By default agents may use every regular tab and every site you have not blocked. In restricted mode they use only tabs they opened or you shared, and each new site (origin) needs your approval; redirects to a new origin ask again. Blocked sites, private windows and browser pages are always off limits.
-- **Page access.** The tools work on HTTP and HTTPS pages. They provide no shell, JavaScript console, cookie API or file access. Text input tools reject password fields and recognized payment and one-time code fields.
+- **Page access.** The tools work on HTTP and HTTPS pages. Agents cannot read local files, run shell commands, execute arbitrary JavaScript or access the cookie API. Text input tools reject password fields and recognized payment and one-time code fields.
+- **Screenshot files.** Screenshots are returned to the MCP client. To let the server save images as well, set [`TRAP_IN_CHROME_SCREENSHOT_DIR`](docs/security.md#screenshot-files) to an existing folder. The server only creates new images in that folder.
 - **Visible and revocable.** The tab an agent is using carries an "AI" badge and the on-page indicator with the app's name. Stop on any page, or the toolbar switch, pauses all agents. You can revoke pairing in settings, or run `trap-in-chrome-mcp revoke --all`.
 
 **Privacy.** The bridge runs locally and sends no telemetry. Your MCP client receives tool results and may forward them to a model provider. Screenshots can include anything visible in the tab, including sensitive information. With full access this applies to every tab you have open. Review the [security model](docs/security.md) and consider restricted access or blocked sites for sensitive accounts.
@@ -188,7 +192,9 @@ Details: [docs/architecture.md](docs/architecture.md).
 
 - Input is synthetic (DOM events), so pages see `isTrusted: false`. Most sites work, but a few ignore synthetic events, and CSS `:hover` styles do not react.
 - Page tools cannot inspect the DOM of cross-origin iframes. Same-origin iframes and open or closed shadow DOM are supported.
-- Screenshots capture the visible viewport and bring the tab to the front of its window.
+- Screenshots capture the visible viewport and bring the tab to the front of its window (with `focus: false` they refuse instead).
+- Tables whose rows are virtualized (rows are removed while scrolling) are read as far as they are in the page. `extract_table` marks the result incomplete when the grid advertises more rows (`aria-rowcount`, `aria-rowindex`); a grid that recycles rows without saying so cannot be detected.
+- `get_text` `grep` supports a regular-expression subset (no back-references or lookaround); see [docs/tools.md](docs/tools.md#get_text).
 - Native `alert`/`confirm` dialogs, file uploads, downloads and browser UI are out of scope; handle these yourself.
 - Firefox needs a signed build for permanent installs. The release archive can be loaded temporarily or submitted to addons.mozilla.org.
 - The extension is not yet in the Chrome Web Store or addons.mozilla.org.

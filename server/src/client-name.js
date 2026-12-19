@@ -61,3 +61,24 @@ export function clientDisplayName(info) {
     .join(' ')
     .slice(0, 48);
 }
+
+/**
+ * Short, stable suffix that tells sessions with the same app name apart ("Claude Code · k3f9").
+ * The extension computes the same value (extension/src/lib/policy.js).
+ */
+export function shortSessionId(id) {
+  let h = 0x811c9dc5;
+  const s = String(id ?? '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36).padStart(4, '0').slice(-4);
+}
+
+/** The session's name, with its short id when another session in `all` has the same name. */
+export function sessionDisplayName(session, all) {
+  const label = session?.label || FALLBACK;
+  const namesake = all.some((o) => o.id !== session.id && (o.label || FALLBACK) === label);
+  return namesake ? `${label} · ${shortSessionId(session.id)}` : label;
+}

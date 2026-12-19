@@ -81,7 +81,7 @@ The labels and MAC inputs are described in [security.md](security.md).
 
 | Message | Direction | Use |
 | --- | --- | --- |
-| `{ t: "req", id, method, params }` | hub → browser, peer → hub | `tool` with `{ session, name, args }`. Peers also use `status`, `pairing.create`, `pairing.revoke`, `session.update` and `call`. |
+| `{ t: "req", id, method, params }` | hub → browser, peer → hub | `tool` with `{ session, name, args, timeoutMs }`; `timeoutMs` is how long the hub waits (at most 180 s for every caller), so long tools stop in time. Peers also use `status`, `pairing.create`, `pairing.revoke`, `session.update` and `call`. |
 | `{ t: "res", id, ok, result \| error: { code, message, data } }` | reply | |
 | `{ t: "note", name, data }` | both | Hub to browser: `sessions`, `session_closed`, `revoked`. Browser to hub: `info` (label changed), `unpair`. |
 | `{ t: "ping" }` / `{ t: "pong" }` | both | Keep-alive every 20 s. The hub also sends WebSocket pings and drops connections idle for 75 s. |
@@ -104,7 +104,10 @@ Actions that can navigate (click, type, fill, keys) watch the tab. If the page s
 
 **Page agent** (`content.js`, isolated world):
 
-- *Refs.* A `WeakMap` from elements to ids plus `WeakRef`s back, so refs stay stable without leaking memory.
+- *Refs.* A `WeakMap` from elements to ids plus `WeakRef`s back, so refs stay stable without leaking memory. Each page load picks a random four-character id, and refs look like `k3fz.e12`. Results carry the refs they mention as structured data; the background remembers which tab each page id belongs to, to refuse refs from another tab, and the server uses the list for `$prev` in `batch`.
+- *Text and tables.* `get_text` and `extract_table` share one cell reader: visible text only, alt text once, trend icons as arrows only from unambiguous cues, and a space at element edges so a badge and a value never merge. `extract_table` scrolls empty rows into view, waits for the table to change after a next-page click, reports `aria-rowcount` and `aria-rowindex` gaps, and leaves number parsing (badge before or after the value) and JSON or CSV output to `lib/table.js` in the background. The background loop re-checks pause, scope and site before each click, drops pages whose row signature it has seen, and stops before the deadline the hub passes with each call.
+- *Waits.* A timer re-checks the condition and enforces `timeout`. For `stableMs`, a `MutationObserver` marks a change only inside the matched elements (through shadow hosts; shadow roots are observed directly), and the identity and count of the matches are compared on every check, so unrelated updates next to the match are ignored. `inViewport` intersects the element with clipping ancestors, frames and the window. Stop and pause end the wait.
+- *grep.* A small parser turns the pattern into a Thompson state machine, run over each line one character at a time with the deadline checked inside the loop. Character classes and `\p{…}` are tested on one character at a time.
 - *Outline.* Walks the flat tree: open and closed shadow roots, slots and same-origin iframes. It computes ARIA roles and accessible names, skips hidden content, and masks sensitive values.
 - *Typing.* Uses `document.execCommand('insertText')` where possible, so frameworks and editors receive normal `beforeinput` and `input` events. Otherwise it falls back to the native value setter plus `input` and `change` events.
 - *Keys.* Dispatches keyboard events, then emulates the browser default when the page does not cancel it.
@@ -114,7 +117,11 @@ Actions that can navigate (click, type, fill, keys) watch the tab. If the page s
 
 **Stop.** The pill's Stop button accepts only trusted clicks and sends `user_stop`. The background accepts it from its own content script in any tab, pauses all agents, cancels pending site requests and clears every indicator. The page that was clicked keeps a "paused" confirmation for five seconds. In-page waits end at once.
 
-**Screenshots.** `tabs.captureVisibleTab` grabs the viewport. The image is cropped for an element, scaled to CSS pixels (at most 1568 px on the longest side) and re-encoded with `OffscreenCanvas`. The scale and offset are remembered per tab, so `click` coordinates from the image map back to the page.
+**Results.** The extension returns `{ text, image?, isError?, tab?, refs? }`. The server turns `tab` into the line `Tab 12: Title — URL` below the text, once per tab or URL change in a batch; it never reads tab details from page text.
+
+**Sessions.** The hub sends `session_closed` when a server process ends; the background releases that session's tabs to the user. A session missing from the hub's list for a minute is treated the same way. Sessions with the same app name are told apart by a short id derived from the session id (the same function runs in the server and the extension).
+
+**Screenshots.** `tabs.captureVisibleTab` grabs the viewport. The image is cropped for an element or a `clip` rectangle, scaled to CSS pixels (at most 1568 px on the longest side) and re-encoded with `OffscreenCanvas`. The scale and offset are remembered per tab, so `click` coordinates from the image map back to the page.
 
 ## Building
 
