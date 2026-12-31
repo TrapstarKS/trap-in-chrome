@@ -16,6 +16,8 @@ test('normalizeUrl accepts web addresses and rejects other schemes', () => {
   assert.equal(normalizeUrl('example.com'), 'https://example.com/');
   assert.equal(normalizeUrl('example.com/a?b=1#c'), 'https://example.com/a?b=1#c');
   assert.equal(normalizeUrl('localhost:3000'), 'http://localhost:3000/');
+  assert.equal(normalizeUrl('localhost:3000?view=all'), 'http://localhost:3000/?view=all');
+  assert.equal(normalizeUrl('example.com:8443#section'), 'https://example.com:8443/#section');
   assert.equal(normalizeUrl('127.0.0.1:8080/x'), 'http://127.0.0.1:8080/x');
   assert.equal(normalizeUrl('http://example.com'), 'http://example.com/');
   assert.equal(normalizeUrl('//cdn.example.com/x'), 'https://cdn.example.com/x');
@@ -49,6 +51,25 @@ test('site patterns', () => {
   assert.equal(siteMatches('https://example.com', 'http://example.com/'), false);
   assert.equal(siteMatches('localhost:3000', 'http://localhost:3000/app'), true);
   assert.equal(siteMatches('localhost:3000', 'http://localhost:4000/app'), false);
+});
+
+test('site rules preserve default ports and normalize international hostnames', () => {
+  assert.equal(normalizeSitePattern('BÜCHER.example:00443/docs'), 'xn--bcher-kva.example:443');
+  assert.equal(normalizeSitePattern('*.BÜCHER.example'), '*.xn--bcher-kva.example');
+  assert.equal(normalizeSitePattern('https://bücher.example:443/docs'), 'https://xn--bcher-kva.example');
+  assert.equal(normalizeSitePattern('[::1]:8080'), '[::1]:8080');
+  assert.equal(siteMatches('[::1]:80', 'http://[::1]/'), true);
+  assert.equal(siteMatches('example.com:80', 'http://example.com/'), true);
+  assert.equal(siteMatches('example.com:443', 'http://example.com/'), false);
+  assert.equal(siteMatches('example.com:443', 'https://example.com/'), true);
+  assert.equal(siteMatches('example.com:443', 'https://example.com:8443/'), false);
+  assert.equal(siteMatches('example.com.:443', 'https://sub.example.com/'), true);
+  const settings = { siteMode: 'all', blockedSites: ['example.org:443'] };
+  assert.equal(siteDecision('https://sub.example.org./', settings), 'blocked');
+  assert.equal(siteDecision('https://chromewebstore.google.com./', settings), 'builtin-blocked');
+  for (const invalid of ['*.', 'a..example', '*.foo.*', '*.https://example.com', 'https://*.example.com', 'https://user@host.example', 'host:99999', 'file:///a', 'example.org:']) {
+    assert.equal(normalizeSitePattern(invalid), null, invalid);
+  }
 });
 
 test('site decisions honor blocks, allows, grants and mode', () => {
@@ -128,6 +149,7 @@ test('activity text describes the action without page data', async () => {
   assert.equal(activityText('wait_for', { text: 'x'.repeat(80) }).length <= 55, true);
   assert.equal(activityText('mystery'), 'Working');
   assert.equal(activityText('extract_table', {}), 'Reading a table');
+  assert.equal(activityText('extract_links', { query: 'private' }), 'Reading links');
   assert.equal(activityText('extract_table', { pages: { next: 'Next' } }), 'Reading a table, page by page');
   assert.match(activityText('get_text', { grep: 'x'.repeat(80) }), /^Searching the text for “x{1,30}/);
 });

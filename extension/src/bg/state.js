@@ -1,9 +1,9 @@
-import { action, ext, hasTabGroups } from '../lib/ext.js';
+import { action, ext, hasTabGroups, ToolError } from '../lib/ext.js';
 import { cleanLabel, shortSessionId } from '../lib/policy.js';
 import { sessionStore } from './store.js';
 
 const KEY = 'agentState';
-/** How long a session with tabs may be missing from the hub's list before it counts as ended. */
+/** How long a session may be missing from the hub's list before it counts as ended. */
 export const MISSING_GRACE_MS = 60_000;
 
 /**
@@ -12,7 +12,7 @@ export const MISSING_GRACE_MS = 60_000;
  */
 export class AgentState {
   constructor() {
-    this.sessions = {}; // id -> { id, label, tabIds, currentTabId, groupId, windowId, closed }
+    this.sessions = Object.create(null); // id -> { id, label, tabIds, currentTabId, groupId, windowId, closed }
     this.shared = []; // tab ids shared by the user with every session
     this.grants = []; // origins allowed until the browser closes
     this.active = []; // sessions currently connected to the hub: [{ id, label }]
@@ -22,7 +22,7 @@ export class AgentState {
   async load() {
     const saved = await sessionStore.get(KEY);
     if (saved) {
-      this.sessions = saved.sessions ?? {};
+      this.sessions = Object.assign(Object.create(null), saved.sessions);
       this.shared = saved.shared ?? [];
       this.grants = saved.grants ?? [];
     }
@@ -86,6 +86,8 @@ export class AgentState {
   }
 
   addTab(session, tabId, { makeCurrent = true } = {}) {
+    // A session can end while the browser is still opening its tab.
+    if (session.closed) throw new ToolError('This agent session has ended.');
     // A tab belongs to one session only.
     for (const other of Object.values(this.sessions)) {
       if (other === session || !other.tabIds.includes(tabId)) continue;
@@ -143,6 +145,7 @@ export class AgentState {
    * Returns the released tab ids.
    */
   markClosed(sessionId) {
+    this.active = this.active.filter((entry) => entry.id !== sessionId);
     const s = this.sessions[sessionId];
     if (!s) return [];
     s.closed = true;
@@ -155,22 +158,21 @@ export class AgentState {
   }
 
   /**
-   * Sessions that hold tabs but are missing from the hub's list of live sessions. The hub
-   * normally says when a session ends; this catches a hub that exited without saying so.
-   * Returns ids missing for longer than `graceMs`.
+   * Returns ids missing from the hub's list for at least `graceMs`. A session
+   * without tabs may still have a pending request to open its first site.
    */
   sweepMissing(liveIds, now = Date.now(), graceMs = MISSING_GRACE_MS) {
     const ended = [];
     let changed = false;
     for (const s of Object.values(this.sessions)) {
-      if (liveIds.has(s.id) || !s.tabIds.length) {
-        if (s.missingSince) {
+      if (liveIds.has(s.id)) {
+        if (s.missingSince != null) {
           delete s.missingSince;
           changed = true;
         }
         continue;
       }
-      if (!s.missingSince) {
+      if (s.missingSince == null) {
         s.missingSince = now;
         changed = true;
       }

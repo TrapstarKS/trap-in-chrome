@@ -21,7 +21,7 @@ const LOCAL_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(:\d+)?$/i;
 export function normalizeUrl(input) {
   const raw = String(input ?? '').trim();
   if (!raw) throw new PolicyError('URL is empty.');
-  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[^/:]+:\d+(\/|$)/.test(raw)) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[^/:]+:\d+([/?#]|$)/.test(raw)) {
     let url;
     try {
       url = new URL(raw);
@@ -72,18 +72,27 @@ export function originOf(url) {
  * "https://example.com" or "http://localhost:3000". Returns null if invalid.
  */
 export function normalizeSitePattern(input) {
-  let p = String(input ?? '').trim().toLowerCase();
-  if (!p) return null;
-  if (/^https?:\/\//.test(p)) {
-    try {
-      return new URL(p).origin;
-    } catch {
-      return null;
-    }
+  const raw = String(input ?? '').trim();
+  if (!raw || /[\u0000-\u001f\\]/.test(raw)) return null;
+  const explicit = /^https?:\/\//i.test(raw);
+  const wildcard = raw.startsWith('*.');
+  const target = wildcard ? raw.slice(2) : raw;
+  if (wildcard && /^https?:\/\//i.test(target)) return null;
+  const authority = target.replace(/^https?:\/\//i, '').split(/[/?#]/, 1)[0];
+  if (!authority || /[@*%\s]/.test(authority) || authority.endsWith(':')) return null;
+  try {
+    const url = new URL(explicit ? raw : 'https://' + target);
+    const host = url.hostname.replace(/\.$/, '');
+    if (!host || host.includes('*') || host.split('.').some((label) => !label)) return null;
+    if (explicit) return url.origin;
+    if (wildcard && (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host))) return null;
+    // URL.port drops the default port. A bare rule for example.com:443 must
+    // remain port-specific instead of granting or blocking every port.
+    const port = /:(\d+)$/.exec(authority)?.[1];
+    return (wildcard ? '*.' : '') + host + (port ? ':' + Number(port) : '');
+  } catch {
+    return null;
   }
-  p = p.replace(/\/.*$/, '');
-  if (!/^(\*\.)?[a-z0-9.-]+(:\d+)?$/.test(p) && !/^\[::1\](:\d+)?$/.test(p)) return null;
-  return p;
 }
 
 /**
@@ -93,15 +102,17 @@ export function normalizeSitePattern(input) {
 export function siteMatches(pattern, url) {
   let u;
   try {
-    u = new URL(url);
+    u = url instanceof URL ? url : new URL(url);
   } catch {
     return false;
   }
   const p = String(pattern).toLowerCase();
   if (p.includes('://')) return u.origin === p;
-  const host = u.hostname.toLowerCase();
-  const [patternHost, patternPort] = p.split(/:(?=\d+$)/);
-  if (patternPort && u.port !== patternPort) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  const [rawHost, patternPort] = p.split(/:(?=\d+$)/);
+  const patternHost = rawHost.replace(/\.$/, '');
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if (patternPort && port !== patternPort) return false;
   if (patternHost.startsWith('*.')) return host.endsWith(patternHost.slice(1));
   return host === patternHost || host.endsWith(`.${patternHost}`);
 }
@@ -117,9 +128,10 @@ export function isBuiltinBlocked(url) {
 export function siteStatus(url, settings, grants = []) {
   const origin = originOf(url);
   if (!origin) return 'unsupported';
-  if (isBuiltinBlocked(url)) return 'builtin-blocked';
-  if ((settings.blockedSites ?? []).some((p) => siteMatches(p, url))) return 'blocked';
-  if ((settings.allowedSites ?? []).some((p) => siteMatches(p, url))) return 'always';
+  const site = new URL(origin);
+  if (isBuiltinBlocked(site)) return 'builtin-blocked';
+  if ((settings.blockedSites ?? []).some((p) => siteMatches(p, site))) return 'blocked';
+  if ((settings.allowedSites ?? []).some((p) => siteMatches(p, site))) return 'always';
   if (grants.includes(origin)) return 'session';
   if (settings.siteMode === 'all') return 'all';
   return 'ask';
@@ -131,14 +143,8 @@ export function siteStatus(url, settings, grants = []) {
  * Returns 'allowed' | 'blocked' | 'builtin-blocked' | 'ask' | 'unsupported'.
  */
 export function siteDecision(url, settings, grants = []) {
-  const origin = originOf(url);
-  if (!origin) return 'unsupported';
-  if (isBuiltinBlocked(url)) return 'builtin-blocked';
-  if ((settings.blockedSites ?? []).some((p) => siteMatches(p, url))) return 'blocked';
-  if ((settings.allowedSites ?? []).some((p) => siteMatches(p, url))) return 'allowed';
-  if (grants.includes(origin)) return 'allowed';
-  if (settings.siteMode === 'all') return 'allowed';
-  return 'ask';
+  const status = siteStatus(url, settings, grants);
+  return ['always', 'session', 'all'].includes(status) ? 'allowed' : status;
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +224,8 @@ export function activityText(tool, args = {}) {
       return 'Switching to this tab';
     case 'read_page':
       return 'Reading the page';
+    case 'extract_links':
+      return 'Reading links';
     case 'find':
       return args.query ? `Looking for “${q(args.query)}”` : 'Looking for elements';
     case 'click':

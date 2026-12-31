@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
-    <div class="page">
+    <main class="page">
       <header class="hero">
         <img src="../icons/icon-128.png" width="56" height="56" alt="" />
         <div>
@@ -51,11 +51,12 @@
         </label>
         <label class="line">
           <span><strong>Server port</strong><span class="muted small">Must match <code>TRAP_IN_CHROME_PORT</code> on the server. Default 18727.</span></span>
-          <input type="number" id="port" min="1024" max="65535" />
+          <input type="number" id="port" min="1024" max="65535" required aria-describedby="port-error" />
         </label>
+        <p class="error" id="port-error" role="alert"></p>
         <div class="line">
           <span><strong>Pairing</strong><span class="muted small" id="pairing-detail"></span></span>
-          <button class="btn danger" id="forget" type="button">Forget pairing</button>
+          <button class="btn danger" id="forget" type="button" disabled>Forget pairing</button>
         </div>
       </section>
 
@@ -84,23 +85,40 @@
         <label class="choice"><input type="radio" name="sitemode" value="all" /> <span><span class="title"><strong>All websites</strong><span class="badge">Default</span></span><span class="muted small">No prompts. Agents may use any http(s) site except the blocked sites below.</span></span></label>
         <label class="choice"><input type="radio" name="sitemode" value="ask" /> <span><strong>Ask before each new site</strong><span class="muted small">A small window asks you each time an agent wants a site you have not allowed.</span></span></label>
 
+        <div class="rule-tools">
+          <h3>Site rules</h3>
+          <p id="rule-help" class="muted small">
+            A domain includes its subdomains. Use <code>*.example.com</code> for subdomains only or
+            <code>https://example.com</code> for one origin. Paths are ignored. Blocked rules always win.
+          </p>
+          <input id="site-filter" type="search" placeholder="Search rules or check a URL" aria-label="Search rules or check a URL"
+            aria-describedby="rule-help site-result" autocomplete="off" spellcheck="false" />
+          <p id="site-result" class="small" role="status"></p>
+        </div>
         <div class="lists">
           <div>
-            <h3>Always allowed <span class="muted small">(used when asking)</span></h3>
-            <ul id="allowed" class="sites"></ul>
-            <form class="add" data-list="allowed"><input type="text" placeholder="example.com" aria-label="Site to allow" /><button class="btn secondary small" type="submit">Add</button></form>
+            <h3 id="allowed-heading">Always allowed <span class="muted small">(when asking)</span> <span class="count" id="allowed-count"></span></h3>
+            <form class="add" data-list="allowed" aria-labelledby="allowed-heading">
+              <input type="text" placeholder="example.com" aria-label="Site to allow" aria-describedby="rule-help allowed-error" autocomplete="off" spellcheck="false" required />
+              <button class="btn secondary small" type="submit" aria-label="Add allowed site">Add</button>
+            </form>
+            <p id="allowed-error" class="error" role="alert"></p>
+            <ul id="allowed" class="sites" aria-labelledby="allowed-heading"></ul>
           </div>
           <div>
-            <h3>Blocked <span class="muted small">(always wins)</span></h3>
-            <ul id="blocked" class="sites"></ul>
-            <form class="add" data-list="blocked"><input type="text" placeholder="bank.example" aria-label="Site to block" /><button class="btn secondary small" type="submit">Add</button></form>
+            <h3 id="blocked-heading">Blocked <span class="count" id="blocked-count"></span></h3>
+            <form class="add" data-list="blocked" aria-labelledby="blocked-heading">
+              <input type="text" placeholder="bank.example" aria-label="Site to block" aria-describedby="rule-help blocked-error" autocomplete="off" spellcheck="false" required />
+              <button class="btn secondary small" type="submit" aria-label="Add blocked site">Add</button>
+            </form>
+            <p id="blocked-error" class="error" role="alert"></p>
+            <ul id="blocked" class="sites" aria-labelledby="blocked-heading"></ul>
           </div>
         </div>
         <div class="line">
           <span><strong>Allowed until restart</strong><span class="muted small" id="grants"></span></span>
-          <button class="btn secondary small" id="clear-grants" type="button">Clear</button>
+          <button class="btn secondary small" id="clear-grants" type="button" aria-label="Clear sites allowed until restart" disabled>Clear</button>
         </div>
-        <p class="error" id="site-error" role="alert"></p>
       </section>
 
       <section class="card stack">
@@ -117,9 +135,13 @@
         <span id="version"></span> ·
         <a href="https://github.com/TrapstarKS/trap-in-chrome" target="_blank" rel="noopener">Source</a> ·
         <a href="https://github.com/TrapstarKS/trap-in-chrome/blob/main/docs/security.md" target="_blank" rel="noopener">Security model</a>
-        <span class="saved" id="saved" aria-live="polite"></span>
       </footer>
-    </div>
+      <div class="feedback">
+        <p class="error" id="load-error" role="alert"></p>
+        <p class="error" id="site-error" role="alert"></p>
+        <p id="saved" role="status"></p>
+      </div>
+    </main>
     <script type="module" src="options.js"></script>
   </body>
 </html>

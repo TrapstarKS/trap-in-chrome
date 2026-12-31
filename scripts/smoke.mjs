@@ -49,7 +49,7 @@ const BROWSER_PATHS = {
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
   ],
   opera: [process.env.OPERA_PATH, '/Applications/Opera GX.app/Contents/MacOS/Opera', '/Applications/Opera.app/Contents/MacOS/Opera'],
-  firefox: [process.env.FIREFOX_PATH, '/Applications/Firefox.app/Contents/MacOS/firefox', '/usr/bin/firefox', 'C:\\Program Files\\Mozilla Firefox\\firefox.exe'],
+  firefox: [process.env.FIREFOX_PATH, '/Applications/Firefox.app/Contents/MacOS/firefox', '/usr/bin/firefox', '/usr/bin/firefox-esr', 'C:\\Program Files\\Mozilla Firefox\\firefox.exe'],
 };
 
 function findBrowser(name) {
@@ -144,18 +144,45 @@ const PAGE = `<!doctype html><html><head><title>Trap Smoke Fixture</title>
   <label>Email <input type="email" name="email" id="email"></label>
   <label>Password <input type="password" name="pw" id="pw"></label>
   <label>Color <select name="color" id="color"><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select></label>
+  <label>Plan <select><option>Free</option><optgroup disabled label="Unavailable"><option>Legacy</option></optgroup><option>Pro</option></select></label>
+  <label>Expiry <select autocomplete="cc-exp-month"><option value="01">Sample month</option></select></label>
   <label><input type="checkbox" name="agree" id="agree"> I agree</label>
   <label>Notes <textarea name="notes" id="notes"></textarea></label>
   <button type="submit">Send form</button>
 </form>
 <button id="later" type="button">Show message later</button>
+<button id="notify" type="button">Test alert</button>
+<button id="open-modal" type="button">Test modal</button>
+<dialog id="notice"><button autofocus>Close notice</button></dialog>
 <div id="out" role="status"></div>
 <div contenteditable="true" id="editor" aria-label="Rich editor"></div>
 <ul><li>Alpha</li><li>Beta</li><li>Gamma</li></ul>
 <div class="tall"></div>
 <p id="bottom">Bottom of the page</p>
 </main>
+<div id="feedback" role="alert"></div>
+<footer>
+  <a href="./second">Another label</a> <a href="https://docs.example.org/start" aria-label="Guide">Docs</a>
+  <a href="mailto:hello@example.org">Mail</a> <a href="/hidden" hidden>Hidden</a>
+</footer>
 <script>
+const nativeAlert = window.alert, nativeConfirm = window.confirm, nativePrompt = window.prompt;
+let notifications = 0;
+const feedback = document.getElementById('feedback');
+document.getElementById('notify').addEventListener('click', () => {
+  const handled = window.alert !== nativeAlert;
+  // If a browser cannot install the helper, report that without blocking the test runner.
+  if (handled) alert('Saved #' + (++notifications));
+  setTimeout(() => {
+    const clean = window.alert === nativeAlert && window.confirm === nativeConfirm && window.prompt === nativePrompt;
+    feedback.textContent = (handled ? 'Reported ' : 'Manual ') + notifications + (clean ? ' restored' : ' leaked');
+  }, 0);
+});
+const notice = document.getElementById('notice');
+document.getElementById('open-modal').addEventListener('click', () => {
+  notice.addEventListener('cancel', (event) => { event.preventDefault(); }, { once: true });
+  notice.showModal();
+});
 document.getElementById('later').addEventListener('click', () => {
   document.getElementById('out').textContent = 'Working…';
   setTimeout(() => { document.getElementById('out').textContent = 'Delayed hello'; }, 600);
@@ -705,6 +732,15 @@ class BidiDriver {
     return Buffer.from(data, 'base64');
   }
 
+  async screenshot(context, file, { width, height, scale = 2, clip }) {
+    await this.send('browsingContext.setViewport', { context, viewport: { width, height }, devicePixelRatio: scale });
+    await sleep(400);
+    const params = { context };
+    if (clip) Object.assign(params, { origin: 'document', clip: { type: 'box', ...clip } });
+    const { data } = await this.send('browsingContext.captureScreenshot', params);
+    fs.writeFileSync(file, Buffer.from(data, 'base64'));
+  }
+
   async eval(context, expression) {
     const wrapped = `(async () => JSON.stringify((await (${expression})) ?? null))()`;
     const r = await this.send('script.evaluate', { expression: wrapped, target: { context }, awaitPromise: true });
@@ -759,7 +795,8 @@ async function callWithPrompt(driver, mcp, tool, toolArgs, answer) {
 async function main() {
   const exe = findBrowser(BROWSER);
   console.log(`Smoke test with ${BROWSER} (${exe}), mode ${MODE}, client "${CLIENT}"`);
-  spawnSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], { stdio: 'inherit' });
+  const build = spawnSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], { stdio: 'inherit' });
+  if (build.status !== 0) throw build.error ?? new Error('Extension build failed.');
   const extDir = path.join(root, 'dist', BROWSER === 'firefox' ? 'firefox' : 'chromium');
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'trap-smoke-'));
@@ -802,22 +839,66 @@ async function main() {
     const userNotes = await driver.openPage(`${site}/notes?tab=notes`);
     const userOther = await driver.openPage(`${site}/notes?tab=other&delay=100`, { newWindow: true });
 
+    const waitUntil = async (page, expression) => {
+      for (let i = 0; i < 100; i++) {
+        if (await driver.eval(page, expression)) return;
+        await sleep(50);
+      }
+      throw new Error(`Timed out waiting for ${expression}`);
+    };
     let popup;
+    const options = await driver.openExtensionPage('ui/options.html');
+    if (MODE !== 'restricted') {
+      await check('settings look up a subdomain and reflect rule removal', async () => {
+        await driver.eval(options, `(() => {
+          const form = document.querySelector('form[data-list="blocked"]');
+          form.querySelector('input').value = 'example.org';
+          form.requestSubmit();
+        })()`);
+        await waitUntil(options, `!!document.querySelector('#blocked button')`);
+        await driver.eval(options, `(() => {
+          const filter = document.getElementById('site-filter');
+          filter.value = 'https://shop.example.org';
+          filter.dispatchEvent(new Event('input'));
+        })()`);
+        await waitUntil(options, `document.querySelector('#site-result').textContent.includes('is blocked') && !!document.querySelector('#blocked button')`);
+        await driver.eval(options, `document.querySelector('#blocked button').click()`);
+        await waitUntil(options, `!document.querySelector('#blocked button') && document.querySelector('#site-result').textContent.includes('is allowed')`);
+      });
+    }
+
     await check('pair through the extension popup', async () => {
       const status = await mcp.call('browser_status');
       const code = /code ([A-Z0-9]{4}-[A-Z0-9]{4})/.exec(status.text)?.[1];
       assert(code, `no pairing code in: ${status.text}`);
-      popup = await driver.openExtensionPage('ui/options.html');
-      await driver.eval(popup, `chrome.storage.local.set({ settings: { port: ${bridgePort} } }).then(() => true)`.replace('chrome.', '(globalThis.browser ?? chrome).'));
+      await driver.eval(options, `(() => {
+        const port = document.getElementById('port');
+        port.value = '${bridgePort}';
+        port.dispatchEvent(new Event('change'));
+      })()`);
+      await waitUntil(options, `(globalThis.browser ?? chrome).storage.local.get('settings').then(s => s.settings?.port === ${bridgePort})`);
       popup = await driver.openExtensionPage('ui/popup.html');
-      const reply = await driver.eval(
-        popup,
-        `(async () => { const ext = globalThis.browser ?? chrome; return ext.runtime.sendMessage({ type: 'pair', code: ${JSON.stringify(code)} }); })()`,
-      );
-      assert(reply?.ok, `pairing failed: ${reply?.error}`);
+      await waitUntil(popup, `!document.getElementById('pair').hidden`);
+      const formatted = await driver.eval(popup, `(() => {
+        const data = new DataTransfer();
+        data.setData('text/plain', 'Pairing code: ${code.toLowerCase()}');
+        const field = document.getElementById('code');
+        // Firefox drops clipboardData passed to the ClipboardEvent constructor.
+        const paste = new Event('paste', { cancelable: true });
+        Object.defineProperty(paste, 'clipboardData', { value: data });
+        field.dispatchEvent(paste);
+        return field.value;
+      })()`);
+      assert(formatted === code, 'Pasted message did not populate the pairing field.');
+      await driver.eval(popup, `document.getElementById('pair-form').requestSubmit()`);
+      await waitUntil(popup, `!document.getElementById('conn').hidden || !!document.getElementById('pair-error').textContent`);
+      const error = await driver.eval(popup, `document.getElementById('pair-error').textContent`);
+      assert(!error, `pairing failed: ${error}`);
       const after = await mcp.call('browser_status');
       assert(/connected/.test(after.text), after.text);
     });
+
+    if (!results.at(-1).ok) return; // All remaining checks need a paired browser.
 
     // Helpers that run in the extension page (the harness only; agents have no such access).
     const extEval = (expr) => driver.eval(popup, expr);
@@ -871,6 +952,13 @@ async function main() {
         const status = await mcp.call('browser_status');
         assert(status.text.includes(`[${notesId}]`), status.text);
         await noPrompt();
+      });
+
+      await check('tabs_list paginates filtered results without duplicates', async () => {
+        const first = await mcp.call('tabs_list', { query: 'Weekly notes', limit: 1 });
+        const last = await mcp.call('tabs_list', { query: 'Weekly notes', limit: 1, offset: 1 });
+        const ids = [first, last].map((r) => Number(/\[(\d+)\] Weekly notes/.exec(r.text)?.[1]));
+        assert(ids.includes(notesId) && ids.includes(otherId) && /offset=1/.test(first.text), first.text + last.text);
       });
 
       // Bring the user's tab and window to the front, as the user would by clicking it.
@@ -953,6 +1041,8 @@ async function main() {
           assert(list.text.includes(`[${id}] Blocked by the user; not available`) && !list.text.includes('tab=blocked'), list.text);
           const r = await mcp.call('read_page', { tabId: id });
           assert(r.isError && /blocked/.test(r.text), r.text);
+          const links = await mcp.call('extract_links', { tabId: id });
+          assert(links.isError && /blocked/.test(links.text), links.text);
           const select = await mcp.call('tab_select', { tabId: id });
           assert(select.isError && /blocked/.test(select.text) && !select.text.includes('localhost'), select.text);
           const nav = await mcp.call('navigate', { url: `${localSite}/second`, tabId: notesId });
@@ -1007,15 +1097,57 @@ async function main() {
         assert(/checkbox "I agree"/.test(s.text), s.text);
       });
 
+      await check('alert() is reported once per input and immediately restored, with a manual opt-out', async () => {
+        const target = ref(/button "Test alert"/);
+        for (const [name, args, expected] of [
+          ['click', {}, 'Reported 1 restored'],
+          ['press_key', { keys: 'Enter' }, 'Reported 2 restored'],
+          ['click', { alerts: 'manual' }, 'Manual 2 restored'],
+        ]) {
+          const r = await mcp.call(name, { ref: target, ...args });
+          assert(!r.isError, r.text);
+          if (args.alerts) assert(!r.text.includes('Page alert'), r.text);
+          else assert(r.text.includes('Page alert acknowledged: "Saved #' + expected.split(' ')[1] + '"'), r.text);
+          const feedback = await mcp.call('get_text');
+          assert(feedback.text.split(expected).length === 2 && feedback.text.indexOf(expected) < feedback.text.indexOf('Smoke fixture'), feedback.text.slice(0, 500));
+        }
+      });
+
+      await check('Escape honors cancellation before closing a modal dialog', async () => {
+        const open = await mcp.call('click', { ref: ref(/button "Test modal"/) });
+        assert(!open.isError, open.text);
+        for (const expected of ['visible', 'hidden']) {
+          const key = await mcp.call('press_key', { keys: 'Escape' });
+          assert(!key.isError, key.text);
+          const state = await mcp.call('wait_for', { selector: '#notice[open]', state: expected, timeout: 1 });
+          assert(!state.isError, key.text + ' ' + state.text);
+        }
+      });
+
       await check('type_text replaces the value and fires input events', async () => {
         const r = await mcp.call('type_text', { ref: ref(/textbox "Name"/), text: 'Ada Lovelace' });
         assert(/Value is now "Ada Lovelace"/.test(r.text), r.text);
         assert(/Typing 12/.test(r.text), `page script did not see input events: ${r.text}`);
       });
 
-      await check('type_text refuses password fields', async () => {
+      await check('text and key tools protect sensitive or incompatible fields', async () => {
         const r = await mcp.call('type_text', { ref: ref(/textbox "Password"/), text: 'secret' });
         assert(r.isError && /password/i.test(r.text), r.text);
+        const key = await mcp.call('press_key', { ref: ref(/textbox "Password"/), keys: 'Space' });
+        assert(key.isError && /password/i.test(key.text), key.text);
+        assert(!snapshot.includes('Sample month'), 'Payment select exposed its value');
+        const payment = await mcp.call('fill_form', { fields: [{ ref: ref(/combobox "Expiry"/), value: '01' }] });
+        assert(payment.isError && !payment.text.includes('Sample month'), payment.text);
+        const checkbox = await mcp.call('type_text', { ref: ref(/checkbox "I agree"/), text: 'x' });
+        assert(checkbox.isError && /not a text field/i.test(checkbox.text), checkbox.text);
+      });
+
+      await check('fill_form and press_key respect disabled option groups', async () => {
+        const plan = ref(/combobox "Plan"/);
+        const denied = await mcp.call('fill_form', { fields: [{ ref: plan, value: 'Legacy' }] });
+        assert(denied.isError && /disabled/i.test(denied.text), denied.text);
+        const after = await mcp.call('press_key', { ref: plan, keys: 'ArrowDown' });
+        assert(!after.isError && /selected "Pro"/.test(after.text), after.text);
       });
 
       await check('fill_form sets select, checkbox, email and textarea', async () => {
@@ -1047,6 +1179,28 @@ async function main() {
         assert(/# Smoke fixture/.test(r.text) && /- Alpha/.test(r.text) && /\[Second page\]\(\/second\)/.test(r.text), r.text.slice(0, 600));
         const main = await mcp.call('get_text');
         assert(/# Smoke fixture/.test(main.text) && !/Second page/.test(main.text), `main region: ${main.text.slice(0, 400)}`);
+      });
+
+      await check('extract_links filters, deduplicates, paginates and supplies refs to batch', async () => {
+        const links = async (args) => {
+          const r = await mcp.call('extract_links', args);
+          assert(!r.isError, r.text);
+          return JSON.parse(r.text.split('\n')[0]);
+        };
+        const first = await links({ limit: 1 });
+        assert(first.links[0]?.url === site + '/second' && first.nextOffset === 1, JSON.stringify(first));
+        const next = await links({ offset: first.nextOffset });
+        assert(next.links.length === 2 && next.links[0].url === site + '/third' && next.nextOffset === null, JSON.stringify(next));
+        const external = await links({ scope: 'external', query: 'gUiDe' });
+        assert(external.links.length === 1 && external.links[0].url === 'https://docs.example.org/start', JSON.stringify(external));
+        const both = await links({ scope: 'same-origin', query: '/second', unique: false });
+        assert(both.links.length === 2 && both.links[0].ref === first.links[0].ref, JSON.stringify(both));
+        const batch = await mcp.call('batch', { steps: [
+          { tool: 'find', args: { selector: 'footer' } },
+          { tool: 'extract_links', args: { ref: '$prev.0', scope: 'same-origin' } },
+          { tool: 'read_page', args: { ref: '$prev.0' } },
+        ], output: 'last' });
+        assert(!batch.isError && batch.text.includes('link "Another label"'), batch.text);
       });
 
       await check('scroll down and into view', async () => {
@@ -1144,6 +1298,17 @@ async function main() {
         assert(/5 matching lines/.test(lines.text), lines.text);
       });
 
+      await check('find scopes selector and exact names to one card', async () => {
+        snapshot = (await mcp.call('find', { selector: '#card-a' })).text;
+        const card = ref(/\[ref=/);
+        const buttons = await mcp.call('find', { ref: card, selector: 'button' });
+        assert(buttons.text.includes('Refresh A') && !buttons.text.includes('Apply'), buttons.text);
+        const exact = await mcp.call('find', { ref: card, query: ' refresh   a ', exact: true });
+        assert(exact.text.includes('button "Refresh A"'), exact.text);
+        const miss = await mcp.call('find', { ref: card, query: 'Refresh', exact: true });
+        assert(!miss.isError && !/Unnamed controls|\[ref=/.test(miss.text), miss.text);
+      });
+
       await check('wait_for text inside a selector ignores the same text elsewhere', async () => {
         await useApp();
         const miss = await mcp.call('wait_for', { selector: '#card-a', text: 'Ready', timeout: 1 });
@@ -1152,8 +1317,8 @@ async function main() {
         snapshot = (await mcp.call('read_page', { filter: 'interactive' })).text;
         const c = await mcp.call('click', { ref: ref(/button "Refresh A"/), waitFor: { selector: '#card-a', text: 'Ready', timeout: 5 } });
         assert(!c.isError && /Condition met/.test(c.text), c.text);
-        const far = await mcp.call('wait_for', { selector: '#orders', state: 'inViewport', timeout: 0.5 });
-        assert(far.isError && /viewport/.test(far.text), far.text);
+        const far = await mcp.call('wait_for', { selector: '#orders', text: 'Order', state: 'inViewport', timeout: 0.5 });
+        assert(far.isError && /outside the viewport/.test(far.text) && !/elsewhere/.test(far.text), far.text);
         const near = await mcp.call('wait_for', { selector: 'h1', state: 'inViewport', timeout: 2 });
         assert(!near.isError, near.text);
       });
@@ -1317,8 +1482,12 @@ async function main() {
         assert(!r.isError && /\n\nStep 2 \(click\): Clicked button "Apply"/.test(r.text) && /\n\nStep 3 \(get_text\): 1 matching line/.test(r.text), r.text);
         show('batch', r.text);
         assert((r.text.match(/^Tab \d+: /gm) ?? []).length === 1, r.text);
-        const last = await mcp.call('batch', { steps: [{ tool: 'find', args: { query: 'Reset button' } }, { tool: 'click', args: { ref: '$prev.0' } }], output: 'last' });
-        assert(!last.isError && /output of 1 step omitted/.test(last.text) && !/Step 1 \(find\):/.test(last.text) && /Step 2 \(click\): Clicked button "Reset"/.test(last.text), last.text);
+        const last = await mcp.call('batch', { steps: [
+          { tool: 'find', args: { query: 'Reset button' } },
+          { tool: 'get_text', args: { grep: 'filters applied' } },
+          { tool: 'click', args: { ref: '$step.1.0' } },
+        ], output: 'last' });
+        assert(!last.isError && /output of 2 steps omitted/.test(last.text) && !/Step 1 \(find\):/.test(last.text) && /Step 3 \(click\): Clicked button "Reset"/.test(last.text), last.text);
       });
 
       await check('scroll moves the panel of an app whose window does not scroll', async () => {
@@ -1334,6 +1503,8 @@ async function main() {
 
       await check('screenshot: clip, save to the configured folder, and focus false', async () => {
         await useApp();
+        const outside = await mcp.call('screenshot', { clip: { x: 99999, y: 0, width: 10, height: 10 } });
+        assert(outside.isError && /outside the viewport/.test(outside.text), outside.text);
         const clip = await mcp.call('screenshot', { clip: { x: 0, y: 0, width: 200, height: 100 }, format: 'png' });
         const png = decodePng(Buffer.from(clip.image.data, 'base64'));
         assert(png.width === 200 && png.height === 100, `${png.width}×${png.height}: ${clip.text}`);
@@ -1419,7 +1590,8 @@ async function main() {
           await driver.screenshot(userNotes, path.join(work, 'indicator-narrow.png'), { width: 400, height: 560, scale: 2 });
           const popupPage = await driver.openExtensionPage('ui/popup.html');
           await sleep(500);
-          await driver.screenshot(popupPage, path.join(SHOTS, 'popup.png'), { width: 348, height: 520 });
+          const popupHeight = await driver.eval(popupPage, 'Math.ceil(document.body.getBoundingClientRect().height)');
+          await driver.screenshot(popupPage, path.join(SHOTS, 'popup.png'), { width: 348, height: popupHeight });
           const w = await waiting;
           assert(!w.isError, w.text);
           const optionsPage = await driver.openExtensionPage('ui/options.html#welcome');
@@ -1489,7 +1661,9 @@ async function main() {
       });
 
       await check('restricted: a tab the user shares becomes usable', async () => {
-        const shared = await extSend({ type: 'share_tab', tabId: notesId, share: true });
+        const stale = await extSend({ type: 'share_tab', tabId: notesId, share: true, origin: otherSite });
+        assert(!stale.ok && /site changed/.test(stale.error), JSON.stringify(stale));
+        const shared = await extSend({ type: 'share_tab', tabId: notesId, share: true, origin: site });
         assert(shared?.ok, JSON.stringify(shared));
         const r = await mcp.call('get_text', { tabId: notesId });
         assert(!r.isError && /Weekly planning/.test(r.text), r.text);

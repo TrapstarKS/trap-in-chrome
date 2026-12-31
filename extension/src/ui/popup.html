@@ -11,26 +11,35 @@
     <header class="top">
       <img src="../icons/icon-48.png" alt="" class="logo" width="28" height="28" />
       <div class="brand">
-        <strong>Trap in Chrome</strong>
+        <h1>Trap in Chrome</h1>
         <span class="muted small" id="browser-label"></span>
       </div>
-      <span class="chip" id="chip"><span class="dot"></span><span id="chip-text">Loading</span></span>
+      <span class="chip" id="chip" role="status"><span class="dot"></span><span id="chip-text">Loading</span></span>
     </header>
 
     <main class="stack">
-      <section id="pair" class="card stack" hidden>
+      <p class="error" id="status-error" role="alert"></p>
+      <section class="card row control" id="control" hidden>
         <div>
-          <h2>Connect your AI app</h2>
-          <p class="muted small">Pairing links this browser to the Trap in Chrome server on this computer.</p>
+          <h2 id="control-title">Agent control</h2>
+          <p class="muted small" id="pause-detail"></p>
         </div>
+        <button id="pause" class="toggle" role="switch" aria-checked="true"
+          aria-labelledby="control-title" aria-describedby="pause-detail"></button>
+      </section>
+      <p class="error" id="action-error" role="alert"></p>
+
+      <section id="pair" class="card stack" hidden>
+        <h2>Connect your AI app</h2>
         <ol class="steps">
-          <li>Add the Trap in Chrome MCP server to your AI app.</li>
-          <li>Ask the AI to <em>check the browser status</em>. It replies with a pairing code.</li>
-          <li>Enter the code below.</li>
+          <li>Add the Trap in Chrome MCP server.</li>
+          <li>Ask your AI to <em>check the browser status</em>.</li>
+          <li id="pair-help">Type the code or paste the reply below.</li>
         </ol>
         <form id="pair-form" class="pair-form" autocomplete="off">
-          <input id="code" type="text" spellcheck="false" placeholder="XXXX-XXXX" maxlength="9" aria-label="Pairing code" />
-          <button class="btn primary" type="submit" id="pair-button">Pair</button>
+          <input id="code" type="text" spellcheck="false" autocapitalize="characters" placeholder="XXXX-XXXX" maxlength="9"
+            aria-label="Pairing code" aria-required="true" aria-describedby="pair-help pair-error" />
+          <button class="btn primary" type="submit" id="pair-button" aria-live="polite">Pair</button>
         </form>
         <p class="error" id="pair-error" role="alert"></p>
       </section>
@@ -51,10 +60,10 @@
           </div>
           <button id="retry" class="btn secondary small" hidden>Retry</button>
         </div>
-        <ul id="sessions" class="sessions" hidden></ul>
+        <ul id="sessions" class="sessions" aria-labelledby="conn-title" hidden></ul>
       </section>
 
-      <section id="pending" class="card notice" hidden>
+      <section id="pending" class="card notice" role="status" hidden>
         <p id="pending-text"></p>
       </section>
 
@@ -67,7 +76,7 @@
               <p class="muted small" id="access-detail"></p>
             </div>
           </div>
-          <a href="#" id="access-change" class="small">Change</a>
+          <a href="#" id="access-change" class="small" aria-label="Change access settings">Change</a>
         </div>
         <p class="risk small" id="access-risk"></p>
       </section>
@@ -76,7 +85,7 @@
         <div class="site">
           <div class="site-icon" aria-hidden="true"></div>
           <div class="site-text">
-            <div class="site-name" id="site-name"></div>
+            <h2 id="site-name"></h2>
             <div class="muted small" id="tab-owner"></div>
           </div>
         </div>
@@ -84,24 +93,16 @@
           <span class="pulse" aria-hidden="true"></span>
           <span id="working-text"></span>
         </div>
-        <label class="field">
+        <label class="field" id="site-rule">
           <span>Site access</span>
-          <select id="site-access">
+          <select id="site-access" aria-describedby="site-name">
             <option value="ask">Ask first</option>
             <option value="session">Allowed until restart</option>
             <option value="always">Always allow</option>
             <option value="blocked">Block</option>
           </select>
         </label>
-        <button id="share" class="btn secondary full" type="button"></button>
-      </section>
-
-      <section class="card row control">
-        <div>
-          <h2>Agent control</h2>
-          <p class="muted small" id="pause-detail"></p>
-        </div>
-        <button id="pause" class="toggle" role="switch" aria-checked="true" aria-label="Allow agents to control this browser"></button>
+        <button id="share" class="btn secondary full" type="button" aria-describedby="site-name tab-owner"></button>
       </section>
     </main>
 

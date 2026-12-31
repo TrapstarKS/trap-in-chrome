@@ -40,6 +40,7 @@ export class Hub extends EventEmitter {
     this.version = version;
     this.log = log;
     this.codes = codes ?? new PairingCodes();
+    this.authenticating = new Set();
     this.browsers = new Map(); // browserId -> BrowserConn
     this.peers = new Set();
     this.sessions = new Map(); // sessionId -> { session, kind }
@@ -78,6 +79,8 @@ export class Hub extends EventEmitter {
 
   async close() {
     clearInterval(this.timer);
+    this.emit('shutdown');
+    for (const conn of this.authenticating) conn.close(1001, 'hub shutting down');
     for (const b of this.browsers.values()) b.conn.close(1001, 'hub shutting down');
     for (const p of this.peers) p.conn.close(1001, 'hub shutting down');
     this.browsers.clear();
@@ -85,7 +88,10 @@ export class Hub extends EventEmitter {
     if (this.server) {
       const server = this.server;
       this.server = null;
-      await new Promise((resolve) => server.close(() => resolve()));
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections(); // Also release connections still sending HTTP headers.
+      });
     }
   }
 
@@ -125,21 +131,32 @@ export class Hub extends EventEmitter {
   }
 
   status() {
+    const browserDetails = (info) => ({
+      browser: info?.name ?? null,
+      browserVersion: info?.version ?? null,
+      platform: info?.platform ?? null,
+    });
     const connected = [...this.browsers.values()].map((b) => ({
       id: b.id,
       label: b.info.label || b.info.name || 'Browser',
-      browser: b.info.name ?? null,
-      browserVersion: b.info.version ?? null,
-      platform: b.info.platform ?? null,
+      ...browserDetails(b.info),
       extensionVersion: b.info.extensionVersion ?? null,
       connected: true,
       connectedAt: b.connectedAt,
     }));
-    const ids = new Set(connected.map((b) => b.id));
     const offline = this.store
       .load()
-      .pairings.filter((p) => !ids.has(p.id))
-      .map((p) => ({ ...publicPairing(p), connected: false }));
+      .pairings.filter((p) => !this.browsers.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        label: p.label,
+        ...browserDetails(p.browser),
+        extensionVersion: null,
+        connected: false,
+        connectedAt: null,
+        createdAt: p.createdAt,
+        lastSeenAt: p.lastSeenAt ?? null,
+      }));
     return {
       hub: { port: this.port, pid: process.pid, version: this.version, startedAt: this.startedAt },
       browsers: [...connected, ...offline],
@@ -185,17 +202,24 @@ export class Hub extends EventEmitter {
     );
   }
 
-  waitForBrowser(ms) {
-    if (this.browsers.size > 0) return Promise.resolve(true);
+  waitForBrowser(ms, browserId, peerConn) {
+    if (browserId ? this.browsers.has(browserId) : this.browsers.size > 0) return Promise.resolve(true);
     return new Promise((resolve) => {
       const done = (value) => {
         clearTimeout(timer);
         this.removeListener('browser', onBrowser);
+        this.removeListener('shutdown', onShutdown);
+        peerConn?.removeListener('close', onShutdown);
         resolve(value);
       };
-      const onBrowser = () => done(true);
+      const onBrowser = (browser) => {
+        if (!browserId || browser.id === browserId) done(true);
+      };
+      const onShutdown = () => done(false);
       const timer = setTimeout(() => done(false), ms);
       this.on('browser', onBrowser);
+      this.on('shutdown', onShutdown);
+      peerConn?.on('close', onShutdown);
     });
   }
 
@@ -203,8 +227,12 @@ export class Hub extends EventEmitter {
    * Sends a tool call to a browser on behalf of a session. The browser learns how long the hub
    * waits, so long tools (extract_table) stop before the caller has given up.
    */
-  async callBrowser({ browserId, session, name, args, timeoutMs = 95_000, waitMs = 4_000 }) {
-    if (!browserId && this.browsers.size === 0 && waitMs > 0) await this.waitForBrowser(waitMs);
+  async callBrowser({ browserId, session, name, args, timeoutMs = 95_000, waitMs = browserId ? 0 : 4_000, peerConn }) {
+    if (waitMs > 0) {
+      const connected = await this.waitForBrowser(waitMs, browserId, peerConn);
+      if (peerConn && !peerConn.open) throw new BridgeError(ERR.DISCONNECTED, 'The requesting session ended.');
+      if (!connected && browserId) throw new BridgeError(ERR.BROWSER_NOT_FOUND, `Browser "${browserId}" is not connected.`);
+    }
     const browser = this.resolveBrowser(browserId);
     const ms = clampTimeout(timeoutMs);
     const result = await browser.request('tool', { session, name, args: args ?? {}, timeoutMs: ms }, ms);
@@ -221,15 +249,20 @@ export class Hub extends EventEmitter {
     }
     const conn = completeUpgrade(req, socket, head);
     if (!conn) return;
+    this.authenticating.add(conn);
     const nonce = randomToken(24);
     const state = { role: policy.role, origin: policy.origin, nonce, authed: false, lastSeen: Date.now() };
     const authTimer = setTimeout(() => {
       if (!state.authed) conn.close(4008, 'authentication timeout');
     }, AUTH_TIMEOUT_MS);
-    conn.on('close', () => clearTimeout(authTimer));
+    conn.on('close', () => {
+      clearTimeout(authTimer);
+      this.authenticating.delete(conn);
+    });
     conn.on('message', (text) => {
       state.lastSeen = Date.now();
       if (state.authed) return;
+      this.authenticating.delete(conn);
       clearTimeout(authTimer);
       if (text.length > PRE_AUTH_MAX_CHARS) return conn.close(1009, 'message too big');
       let msg;
@@ -371,6 +404,7 @@ export class Hub extends EventEmitter {
           return reply(true, {});
         case 'call': {
           const result = await this.callBrowser({
+            peerConn: peer.conn,
             browserId: p.browserId,
             session: peer.session,
             name: p.name,

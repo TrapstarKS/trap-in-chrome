@@ -38,6 +38,7 @@ extension/src/          WebExtension sources, shared by all browsers
   bg/activity.js        Which tab each session is using; drives the indicator and badge
   bg/tabs.js            Navigation waits, activity watching, tab groups, tab listing
   bg/page.js            Injects and calls the page agent
+  bg/alerts.js          Temporary native alert handling during input
   bg/capture.js         Screenshots and coordinate mapping
   content.js            Page agent: outline, find, text, input synthesis, indicator
   ui/                   Popup, settings and site-request pages
@@ -49,7 +50,9 @@ tests/                  node:test suites
 
 `serve` (the default command) starts a `Bridge` and an `McpServer` on stdin/stdout. Logs go to stderr. After `initialize`, the client's `clientInfo` becomes the session label (`client-name.js`): a `title` is used as is, and known names map to their product name (`claude-code` → "Claude Code", `codex-mcp-client` → "Codex", `cursor-vscode` → "Cursor"). Other names are title-cased; control characters are removed and the label is limited to 48 characters. Nothing is hardcoded to one vendor. The label is shown in the on-page indicator, the browser's tab group, the toolbar tooltip, the popup and the request window.
 
-Browser tools are passed through to the extension unchanged after argument validation. `browser_status`, `browser_select` and `batch` run in the server.
+The server reads newline-delimited JSON from stdin. Requests are limited to 32 MiB each. If a line is too long, the server discards the rest of that line, replies with an error and resumes at the next line. At EOF it finishes pending requests and flushes replies before exiting.
+
+The server validates tool arguments before forwarding browser calls to the extension. `browser_status`, `browser_select` and `batch` run in the server.
 
 ## Hub election
 
@@ -59,7 +62,7 @@ On start, each process tries to listen on the port:
 - **`EADDRINUSE`:** connect as a peer. The peer authenticates with the hub secret and registers its session. Tool calls from that session are forwarded as `call` requests.
 - If neither works, the process retries a few times. A port held by some other program produces a clear error.
 
-When a peer loses the hub, it waits a random 0–300 ms and runs the election again. One peer becomes the new hub and the others connect to it. Browsers reconnect within one to five seconds. Read-only tool calls interrupted by a failover are retried once.
+When a peer loses the hub, it waits a random 0–300 ms and runs the election again. One peer becomes the new hub and the others connect to it. Browsers reconnect automatically. After hub loss the bridge can retry `tabs_list`, `read_page`, `find`, `get_text`, `extract_links` and internal status requests once, preserving browser selection. It never replays clicks, screenshots or table extraction, which can scroll and follow pagination controls.
 
 ## Bridge protocol (version 1)
 
@@ -102,14 +105,17 @@ Close codes: `4001` pairing revoked, `4002` replaced by a newer connection of th
 
 Actions that can navigate (click, type, fill, keys) watch the tab. If the page starts loading, the tool stops waiting for the old document, waits for the new one and reports the new URL. New tabs opened by an agent tab join its session.
 
+**Alerts and timeouts.** Each page call uses one deadline across setup, injection and execution. A browser that queues a command behind a native dialog can only start it before that deadline. Input dispatches check the deadline and the Stop sequence again. With alert reporting enabled, a fixed helper in the top page's main world listens for the start and end of each synchronous input dispatch. It temporarily replaces the native `alert`, restores it before awaiting page work and leaves application replacements intact. The isolated agent accepts only short strings from the page for display. It sends the cleanup event on exit. Page hiding and a timer also release the listeners.
+
 **Page agent** (`content.js`, isolated world):
 
-- *Refs.* A `WeakMap` from elements to ids plus `WeakRef`s back, so refs stay stable without leaking memory. Each page load picks a random four-character id, and refs look like `k3fz.e12`. Results carry the refs they mention as structured data; the background remembers which tab each page id belongs to, to refuse refs from another tab, and the server uses the list for `$prev` in `batch`.
+- *Refs.* A `WeakMap` maps elements to ids and `WeakRef`s point back. Each page load picks a random four-character id, and refs look like `k3fz.e12`. The background remembers which tab each page id belongs to and refuses refs from another tab. In a `batch`, the server resolves `$prev` and `$step` placeholders only from structured refs returned by successful earlier steps.
+- *Links.* `extract_links` walks the rendered tree, resolves web addresses against each anchor's base URL and applies origin and text filters before deduplication. The page agent only assigns refs for the requested results and checks for one extra match to determine whether to return a continuation offset.
 - *Text and tables.* `get_text` and `extract_table` share one cell reader: visible text only, alt text once, trend icons as arrows only from unambiguous cues, and a space at element edges so a badge and a value never merge. `extract_table` scrolls empty rows into view, waits for the table to change after a next-page click, reports `aria-rowcount` and `aria-rowindex` gaps, and leaves number parsing (badge before or after the value) and JSON or CSV output to `lib/table.js` in the background. The background loop re-checks pause, scope and site before each click, drops pages whose row signature it has seen, and stops before the deadline the hub passes with each call.
 - *Waits.* A timer re-checks the condition and enforces `timeout`. For `stableMs`, a `MutationObserver` marks a change only inside the matched elements (through shadow hosts; shadow roots are observed directly), and the identity and count of the matches are compared on every check, so unrelated updates next to the match are ignored. `inViewport` intersects the element with clipping ancestors, frames and the window. Stop and pause end the wait.
 - *grep.* A small parser turns the pattern into a Thompson state machine, run over each line one character at a time with the deadline checked inside the loop. Character classes and `\p{…}` are tested on one character at a time.
 - *Outline.* Walks the flat tree: open and closed shadow roots, slots and same-origin iframes. It computes ARIA roles and accessible names, skips hidden content, and masks sensitive values.
-- *Typing.* Uses `document.execCommand('insertText')` where possible, so frameworks and editors receive normal `beforeinput` and `input` events. Otherwise it falls back to the native value setter plus `input` and `change` events.
+- *Typing.* Uses `document.execCommand('insertText')` where possible and leaves the native change event to the browser when the value is committed. Otherwise it falls back to the native value setter plus `input` and `change` events.
 - *Keys.* Dispatches keyboard events, then emulates the browser default when the page does not cancel it.
 - *Indicator.* A custom element with inline `!important` styles and `pointer-events: none`, holding a closed shadow root. Styles come from a constructable stylesheet, so a strict page CSP does not block them. It draws a breathing edge glow, light that runs along the edges, and a pill with the client name, the action and a Stop button; only the pill takes pointer events. Text is set with `textContent`. It supports `prefers-reduced-motion`, forced colors and narrow or short viewports, is excluded from print, and is hidden (with a frame wait) before every screenshot. Hit testing for coordinate clicks ignores it.
 

@@ -21,7 +21,7 @@ Point your MCP client at `server/bin/trap-in-chrome-mcp.js` while developing. Se
 
 | Command | What it covers |
 | --- | --- |
-| `npm test` | WebSocket framing, pairing and mutual auth, origin and host policy, hub/peer routing and failover, MCP stdio handshake and tool routing (with a fake browser that uses the real extension bridge client), batch output and `$prev` refs, screenshot file saving, URL and site policy, access scope, session end and settings migration (with an in-memory WebExtension API in `tests/fake-browser.mjs`), `extract_table` paging and number parsing, grep pattern checks, the indicator and Stop (page agent in a fake DOM), client names, key parsing, manifests, deterministic zips |
+| `npm test` | WebSocket framing, pairing, mutual authentication, access policy, session lifecycle, hub recovery, MCP and CLI output, `batch` refs, screenshot files, tab and link pagination, tables, forms, keyboard actions, waits, the popup, Stop, manifests and deterministic archives. The tests include a real bridge client, an in-memory WebExtension API and a simulated DOM. |
 | `npm run check` | Syntax check of every JavaScript file |
 | `npm run smoke` | End-to-end test: builds the extension, loads it into a throwaway Chrome profile via the DevTools pipe, pairs through the popup and drives real tool calls against local fixture sites, with default (full) access and then restricted access |
 | `npm run smoke -- --browser firefox` | The same in Firefox via WebDriver BiDi |
@@ -31,7 +31,7 @@ Smoke options:
 
 - `--headful` shows the browser.
 - `--keep` keeps the temporary profile.
-- `--shots <dir>` saves UI screenshots (`indicator.png`, `popup.png`, `access.png`, `prompt.png`). The README images in `docs/assets` come from `npm run smoke -- --shots docs/assets`.
+- `--shots <dir>` saves UI screenshots (`indicator.png`, `popup.png`, `access.png`, `prompt.png`). To refresh the README images in Firefox, run `npm run smoke -- --browser firefox --shots docs/assets`.
 - `--mode default|restricted|both` picks the access modes to test. Default `both`.
 - `--client "Name"` sets the MCP client title shown in the indicator. Default "Smoke Test".
 - `--url <https://…>` adds a timing check against a real page.

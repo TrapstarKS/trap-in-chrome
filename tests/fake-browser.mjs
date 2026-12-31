@@ -92,7 +92,7 @@ export function createFakeBrowser() {
   const api = {
     runtime: {
       id: 'test-extension',
-      getManifest: () => ({ version: '0.3.0' }),
+      getManifest: () => ({ version: '0.4.0' }),
       getURL: (p = '') => `chrome-extension://test-extension/${p}`,
       onMessage: event(),
       onInstalled: event(),

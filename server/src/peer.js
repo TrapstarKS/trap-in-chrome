@@ -16,6 +16,7 @@ export class PeerClient extends EventEmitter {
     this.log = log;
     this.connectTimeoutMs = connectTimeoutMs;
     this.ws = null;
+    this.cancelConnect = null;
     this.pending = new Map();
     this.seq = 0;
     this.pingTimer = null;
@@ -29,6 +30,7 @@ export class PeerClient extends EventEmitter {
       const finish = (err) => {
         if (settled) return;
         settled = true;
+        this.cancelConnect = null;
         clearTimeout(timer);
         if (err) {
           try { ws.close(); } catch { /* ignore */ }
@@ -41,6 +43,7 @@ export class PeerClient extends EventEmitter {
         () => finish(new BridgeError(ERR.BRIDGE_DOWN, `No Trap in Chrome hub answered on port ${this.port}.`)),
         this.connectTimeoutMs,
       );
+      this.cancelConnect = () => finish(new BridgeError(ERR.BRIDGE_DOWN, 'Connection to the hub cancelled.'));
       ws.addEventListener('error', () =>
         finish(new BridgeError(ERR.BRIDGE_DOWN, `Port ${this.port} is busy but no Trap in Chrome hub answered. Another program may be using it; set TRAP_IN_CHROME_PORT to change the port.`)),
       );
@@ -55,6 +58,8 @@ export class PeerClient extends EventEmitter {
         } catch {
           return finish(new BridgeError(ERR.PORT_IN_USE, `Port ${this.port} answered with an unknown protocol.`));
         }
+        // A late handshake reply must not revive a cancelled connection.
+        if (settled) return this.#onMessage(msg);
         if (msg.t === 'hello') {
           if (msg.app !== 'trap-in-chrome' || msg.protocol !== PROTOCOL_VERSION) {
             return finish(new BridgeError(ERR.PORT_IN_USE, `Port ${this.port} runs an incompatible hub (protocol ${msg.protocol}).`));
@@ -78,7 +83,6 @@ export class PeerClient extends EventEmitter {
         if (msg.t === 'auth_error') {
           return finish(new BridgeError(ERR.BRIDGE_DOWN, `The hub rejected this process (${msg.reason}).`));
         }
-        this.#onMessage(msg);
       });
     });
   }
@@ -101,6 +105,7 @@ export class PeerClient extends EventEmitter {
   }
 
   close() {
+    this.cancelConnect?.();
     clearInterval(this.pingTimer);
     if (this.ws) {
       try { this.ws.close(1000, 'bye'); } catch { /* ignore */ }
@@ -127,7 +132,7 @@ export class PeerClient extends EventEmitter {
     this.ws = null;
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new BridgeError(ERR.DISCONNECTED, 'The hub went away during the call. Retry the call.'));
+      entry.reject(new BridgeError(ERR.DISCONNECTED, 'The hub disconnected during the call. Check the page before repeating an action.'));
     }
     this.pending.clear();
     if (wasConnected) this.emit('close');

@@ -21,21 +21,23 @@
 | Node.js | 22 or newer (tested on 24). The server uses only the standard library. |
 | Chromium browsers | Chrome 116+ (tested on 159) and Opera GX (tested). Edge and Brave should also work. |
 | Firefox for desktop | 140+ (tested on 162). |
-| Operating systems | Tested on macOS. Windows and Linux have not been tested. |
+| Operating systems | Tested on macOS and Linux (Firefox). Windows has not been tested. |
+
+Download the [0.4.0 release](https://github.com/TrapstarKS/trap-in-chrome/releases/tag/v0.4.0) for your browser and the matching MCP server. To build from source, run `npm run release` and use the archives in `dist/release/`.
 
 Check your files against `SHA256SUMS.txt` before installing:
 
 ```sh
 shasum -a 256 *.zip                       # macOS
 sha256sum *.zip                            # Linux
-Get-FileHash .\trap-in-chrome-mcp-0.3.0.zip  # Windows PowerShell
+Get-FileHash .\trap-in-chrome-mcp-0.4.0.zip  # Windows PowerShell
 ```
 
 ## Install the extension
 
 ### Chrome, Edge, Brave
 
-1. Unzip `trap-in-chrome-chromium-0.3.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
+1. Unzip `trap-in-chrome-chromium-0.4.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
 2. Open `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`).
 3. Turn on **Developer mode**, click **Load unpacked** and select the folder.
 4. Pin **Trap in Chrome** from the puzzle-piece menu.
@@ -44,7 +46,7 @@ The browser asks for permission to "read and change all your data on all website
 
 ### Opera GX
 
-1. Unzip `trap-in-chrome-chromium-0.3.0.zip` into a folder you will keep.
+1. Unzip `trap-in-chrome-chromium-0.4.0.zip` into a folder you will keep.
 2. Open `opera://extensions`, turn on **Developer mode** and click **Load unpacked**.
 3. Pin the extension from the extensions button in the sidebar or toolbar.
 
@@ -52,14 +54,14 @@ The browser asks for permission to "read and change all your data on all website
 
 Firefox only installs extensions permanently when Mozilla has signed them.
 
-- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.3.0.zip`. The add-on stays until Firefox restarts.
+- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.4.0.zip`. The add-on stays until Firefox restarts.
 - **Permanent install:** this release does not include a Mozilla-signed `.xpi`. Use the temporary installation above.
 
 The Firefox build uses Manifest V2 with a persistent background page. Firefox fully supports Manifest V2, and a persistent page keeps the local connection reliable.
 
 ## Install the MCP server
 
-Unzip `trap-in-chrome-mcp-0.3.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
+Unzip `trap-in-chrome-mcp-0.4.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -68,6 +70,12 @@ node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
 On macOS and Linux you can also run the script directly (`./bin/trap-in-chrome-mcp.js`). On Windows, use `node` with the full path. In JSON configs, write backslashes as `\\`.
 
 When you work from a clone of this repository, use `server/bin/trap-in-chrome-mcp.js` instead.
+
+For clients that read `mcpServers`, run the following command to print just the JSON. If you have other servers, copy the `trap-in-chrome` entry into your existing `mcpServers` object.
+
+```sh
+node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config --json
+```
 
 ## MCP clients
 
@@ -120,7 +128,13 @@ Add to `.vscode/mcp.json`:
 
 ### Codex CLI
 
-Add to `~/.codex/config.toml`:
+Generate a block with the absolute paths of Node.js and the server.
+
+```sh
+node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config --format codex
+```
+
+Copy the output into `~/.codex/config.toml`. If you already have a `[mcp_servers.trap-in-chrome]` section, update its `command` and `args` in place. A manual entry can also use `node` if it is on your PATH.
 
 ```toml
 [mcp_servers.trap-in-chrome]
@@ -147,7 +161,7 @@ The default config directory is `~/Library/Application Support/trap-in-chrome` o
 
 1. Start your AI app so it launches the server.
 2. Ask it to "check the browser status". The `browser_status` tool returns a code like `K7QM-3XPA`, valid for 10 minutes.
-3. Click the Trap in Chrome toolbar button, type the code and press **Pair**.
+3. Click the Trap in Chrome toolbar button, type or paste the code and press **Pair**. With 0.4.0, you can paste the entire reply when it contains one code.
 
 The popup then shows **Connected** with the AI sessions that are using this browser and what each one is doing. Pairing is stored in the browser profile and in the server's config directory, so you only do it once.
 
@@ -163,6 +177,8 @@ Pairing gives the AI app access to this browser profile. Choose how much under *
 | **Websites** | **All websites**: no prompts; any `http`/`https` site except blocked ones | **Ask before each new site**: a small window asks you each time an agent wants a new site |
 
 The default means an agent can read and act in pages where you are signed in. If you keep it, add sensitive sites (bank, mail, admin consoles) to the **Blocked** list. A blocked site always wins: agents cannot list, read or open it.
+
+In **Site rules**, type part of a domain to filter both lists. Paste a full URL such as `https://shop.example.com/orders` to see whether agents can use that site and which rules match. This check stays local and leaves your rules unchanged. A rule for `example.com` includes its subdomains. Use `*.example.com` for subdomains only or `https://shop.example.com` for one origin. Paths are ignored. A port in a domain rule, even `:443` or `:80`, limits it to that port.
 
 In every mode, private windows, browser pages (settings, extension stores, `chrome://`, `about:`), `file://` pages and other agent sessions' tabs stay out of reach, and the text tools refuse password, payment and one-time code fields.
 
@@ -214,6 +230,8 @@ The popup also lets you:
 
 ## Command line
 
+If you installed the server from a ZIP, replace `trap-in-chrome-mcp` below with `node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js`.
+
 ```text
 trap-in-chrome-mcp            Run the MCP server over stdio (what AI apps start)
 trap-in-chrome-mcp pair       Print a pairing code and wait for a browser
@@ -223,6 +241,21 @@ trap-in-chrome-mcp revoke ID  Remove one browser (id or prefix); --all removes e
 trap-in-chrome-mcp config     Print paths and a ready-to-paste MCP config
 ```
 
+### Output for scripts
+
+| Command | Standard output |
+| --- | --- |
+| `config --json` | A JSON object with the `mcpServers` entry and absolute paths. |
+| `config --format codex` | A TOML section for Codex with the same paths. |
+| `status --json` | A JSON object with `mode`, `hub`, `browsers` and agent `sessions`. Check each browser's `connected` flag. |
+| `pairings --json` | A JSON array of saved pairings with id, label, browser details and timestamps. An empty list is `[]`. |
+
+The config commands print snippets without modifying client files. Set any custom [environment variables](#environment-variables) in your client separately.
+
+In `status --json`, `"mode": "peer"` means the command joined a running hub. With `"mode": "hub"`, the command started a temporary hub that closes when the command exits. Both connected and offline browsers have `browser`, `browserVersion` and `platform` fields. Offline entries use the saved pairing details. To read saved pairings without starting a bridge, use `pairings --json`.
+
+Both reports omit pairing keys, install IDs and the hub secret. Logs and errors go to standard error. An invalid output option exits with code 2 and leaves standard output empty.
+
 ## Uninstall and revoke
 
 - To revoke one browser, use **Settings → Forget pairing** in that browser, or `trap-in-chrome-mcp revoke <id>`.
@@ -231,7 +264,7 @@ trap-in-chrome-mcp config     Print paths and a ready-to-paste MCP config
 
 ## Troubleshooting
 
-**The popup says "Waiting for the MCP server".** The server only runs while your AI app is running and has the server configured. Start the app or run `trap-in-chrome-mcp status`. The extension retries every few seconds, then every 30 seconds. Click **Retry** to connect now.
+**The popup says "Waiting for the MCP server".** Start your AI app with the server configured. Run `trap-in-chrome-mcp status` to check for active agent sessions. The extension retries every few seconds, then every 30 seconds. Click **Retry** to connect now.
 
 **"Port 18727 is busy but no Trap in Chrome hub answered."** Another program uses the port. Set `TRAP_IN_CHROME_PORT` to another port in your MCP config, and set the same port in the extension settings.
 
@@ -245,7 +278,7 @@ trap-in-chrome-mcp config     Print paths and a ready-to-paste MCP config
 
 **A click does nothing on a particular site.** Some sites ignore synthetic events. Ask the agent to try a different element, `press_key` with `Enter`, or coordinates from a screenshot.
 
-**"Tab did not respond… a page dialog may be blocking it."** Close the `alert`, `confirm` or print dialog in the browser.
+**"Tab did not respond… a dialog may be blocking it."** Check the tab for an open alert, confirmation, prompt or print dialog. Handle it in the browser and check whether the previous action already took effect before retrying. Synchronous top-page alerts during input are normally reported directly. See [alert handling](tools.md#acting) for exceptions and the manual option.
 
 **Nothing happens after clicking Stop on a page.** Stop pauses all agents, in every tab. Turn **Agent control** back on in the popup to resume.
 

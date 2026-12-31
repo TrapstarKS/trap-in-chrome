@@ -3,23 +3,64 @@
  * splitting, and JSON or CSV output. Shared by the background and the tests.
  */
 
-const DECIMAL_COMMA = /^(af|az|be|bg|bs|ca|cs|da|de|el|es|et|eu|fi|fo|fr|gl|hr|hu|hy|id|is|it|ka|kk|ky|lt|lv|mk|mn|nb|nl|nn|no|pl|pt|ro|ru|sk|sl|sq|sr|sv|tr|uk|uz|vi)\b/i;
-const DECIMAL_POINT_EXCEPTIONS = /^(de-ch|de-li|it-ch|fr-ch|es-(mx|us|pr|do|gt|hn|ni|pa|sv|cu|ph)|pt-mo)\b/i;
 const MINUS = /[−‒–﹣－]/g;
-const GROUP_SPACE = /[\s'   ]/;
+const GROUP_MARK = /[\s'’]/;
 const UP = /[↑▲△⬆]/;
 const DOWN = /[↓▼▽⬇]/;
 
-/** True when the page language writes 1.234,5 rather than 1,234.5. */
-export function usesDecimalComma(lang) {
-  const l = String(lang ?? '').trim().replace('_', '-');
-  if (DECIMAL_POINT_EXCEPTIONS.test(l)) return false;
-  return DECIMAL_COMMA.test(l);
+// Cache one language so we only create a formatter once per table.
+let lastFormat;
+function numberFormat(lang) {
+  const tag = typeof lang === 'string' && lang.length <= 100 ? lang : '';
+  if (lastFormat?.tag === tag) return lastFormat;
+  lastFormat = { tag, comma: false, indianGrouping: false };
+  const locale = tag.trim().replaceAll('_', '-');
+  if (!locale) return lastFormat;
+  try {
+    // An unsupported locale would otherwise use the browser's own language.
+    if (Intl.NumberFormat.supportedLocalesOf(locale).length) {
+      const sample = new Intl.NumberFormat(locale, { numberingSystem: 'latn' }).format(1234567.8);
+      lastFormat.comma = sample.endsWith(',8');
+      lastFormat.indianGrouping = sample.startsWith('12,34,567');
+    }
+  } catch {
+    // Malformed language tag. Use the same conventions as an unspecified language.
+  }
+  return lastFormat;
 }
 
-function groupsOk(intPart, sep) {
+/** True when the page language writes 1.234,5 rather than 1,234.5. */
+export function usesDecimalComma(lang) {
+  return numberFormat(lang).comma;
+}
+
+function groupsOk(intPart, sep, indianGrouping = false) {
+  if (indianGrouping && sep === ',' && /^\d{1,2}(?:,\d{2})+,\d{3}$/.test(intPart)) return true;
   const groups = intPart.split(sep);
   return /^\d{1,3}$/.test(groups[0]) && groups.slice(1).every((g) => /^\d{3}$/.test(g));
+}
+
+// Validate all groups before removing separators. When only one kind of
+// punctuation appears, use the page's decimal convention.
+function normalizedDigits(digits, { comma, indianGrouping }) {
+  const mark = digits.match(GROUP_MARK)?.[0];
+  if (mark) {
+    const [intPart, ...rest] = digits.split(/[.,]/);
+    if (rest.length > 1 || !groupsOk(intPart, mark)) return null;
+    digits = [intPart.replaceAll(mark, ''), ...rest].join('.');
+  } else if (digits.includes('.') && digits.includes(',')) {
+    const decimal = digits.lastIndexOf('.') > digits.lastIndexOf(',') ? '.' : ',';
+    const group = decimal === '.' ? ',' : '.';
+    const [intPart, frac, extra] = digits.split(decimal);
+    if (extra !== undefined || !groupsOk(intPart, group, indianGrouping)) return null;
+    digits = intPart.replaceAll(group, '') + '.' + frac;
+  } else if (digits.includes(',') || digits.includes('.')) {
+    const sep = digits.includes(',') ? ',' : '.';
+    if (sep === (comma ? ',' : '.')) digits = digits.replace(sep, '.');
+    else if (groupsOk(digits, sep, indianGrouping)) digits = digits.replaceAll(sep, '');
+    else return null;
+  }
+  return /^\d+(\.\d+)?$/.test(digits) ? digits : null;
 }
 
 /**
@@ -35,59 +76,42 @@ export function parseNumber(text, { lang = '' } = {}) {
     negative = true;
     t = t.slice(1, -1).trim();
   }
-  const m = /^([+-])?\s*([$€£¥₹₩₽¢])?\s*([+-])?\s*(\d[\d.,\s'   ]*\d|\d)\s*(€|₽|zł|kr)?$/.exec(t);
+  const m = /^([+-])?\s*(R\$|[$€£¥₹₩₽¢])?\s*([+-])?\s*(\d[\d.,\s'’]*\d|\d)\s*(R\$|€|₽|zł|kr)?$/.exec(t);
   if (!m) return null;
   const sign = m[1] || m[3] || '';
-  if (m[1] && m[3]) return null;
-  let digits = m[4];
-  const comma = usesDecimalComma(lang);
-  // Spaces and apostrophes only ever group thousands.
-  if (GROUP_SPACE.test(digits)) {
-    const [intPart, ...rest] = digits.split(/[.,]/);
-    const decimalSep = digits.match(/[.,]/g);
-    if (rest.length > 1 || !groupsOk(intPart, /[\s'   ]/)) return null;
-    digits = intPart.replace(/[\s'   ]/g, '') + (rest.length ? `.${rest[0]}` : '');
-    if (decimalSep && rest[0] === '') return null;
-  } else if (digits.includes('.') && digits.includes(',')) {
-    const decimal = digits.lastIndexOf('.') > digits.lastIndexOf(',') ? '.' : ',';
-    const group = decimal === '.' ? ',' : '.';
-    const [intPart, frac, extra] = digits.split(decimal);
-    if (extra !== undefined || !groupsOk(intPart, group) || !/^\d+$/.test(frac)) return null;
-    digits = `${intPart.split(group).join('')}.${frac}`;
-  } else if (digits.includes(',')) {
-    const parts = digits.split(',');
-    if (comma && parts.length === 2) digits = `${parts[0]}.${parts[1]}`;
-    else if (!comma && groupsOk(digits, ',')) digits = parts.join('');
-    else return null;
-  } else if (digits.includes('.')) {
-    const parts = digits.split('.');
-    if (comma) {
-      if (!groupsOk(digits, '.')) return null;
-      digits = parts.join('');
-    } else if (parts.length > 2) {
-      return null; // "1.234.567" on a decimal-point page is not a number we can trust
-    }
+  if ((m[1] && m[3]) || (negative && sign) || (m[2] && m[5])) return null;
+  const digits = normalizedDigits(m[4], numberFormat(lang));
+  if (!digits || /^0\d/.test(digits)) return null; // Keep codes such as 01234 as text.
+  // Stay within 15 significant digits, including all integer digits for IDs.
+  // Padding zeros in fractions do not cost precision.
+  if (digits.length > 15) {
+    const [integer, fraction = ''] = digits.split('.');
+    const significant = (integer + fraction.replace(/0+$/, '')).replace(/^0+/, '');
+    if (significant.length > 15) return null;
   }
-  if (!/^\d+(\.\d+)?$/.test(digits)) return null;
-  // Leading zeros (codes such as 01234) and very long digit runs (ids) stay text.
-  if (/^0\d/.test(digits) || digits.replace('.', '').length > 15) return null;
   const n = Number(digits);
   if (!Number.isFinite(n)) return null;
   const value = sign === '-' || negative ? -n : n;
   return Object.is(value, -0) ? 0 : value;
 }
 
-// A percent change: optional "[icon]", trend arrow, sign and qualifier, then a number and "%".
-const CHANGE = String.raw`(\[icon\]\s*)?([↑↓▲▼△▽⬆⬇])?\s*([+-])?\s*([<>≤≥~≈])?\s*([+-])?\s*(\d(?:[\d.,']*\d)?)\s*%`;
-const VALUE_THEN_CHANGE = new RegExp(String.raw`^(.*?)\s*(?:·\s*)?\(?\s*${CHANGE}\s*\)?$`);
-const CHANGE_THEN_VALUE = new RegExp(String.raw`^\(?\s*${CHANGE}\s*\)?\s*(?:·\s*)?(.+)$`);
-const PERCENT_NUMBER = /^(?:\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3})+|\d{1,3}(?:'\d{3})+|\d+)(?:[.,]\d+)?$/;
+// Match grouped percentages first so "1 234,5%" is not split into two values.
+const PERCENT_NUMBER = String.raw`\d{1,3}(?: \d{3})+(?:[.,]\d+)?|\d(?:[\d.,'’]*\d)?`;
+const CHANGE =
+  String.raw`(?<open>\()?\s*(?<icon>\[icon\]\s*)?(?<arrow>[↑↓▲▼△▽⬆⬇])?\s*` +
+  String.raw`(?<sign1>[+-])?\s*(?<qualifier>[<>≤≥~≈])?\s*(?<sign2>[+-])?\s*` +
+  String.raw`(?<number>${PERCENT_NUMBER})\s*%\s*(?<close>\))?`;
+const VALUE_THEN_CHANGE = new RegExp(String.raw`^(?<value>.*?)\s*(?:·\s*)?${CHANGE}$`);
+const CHANGE_THEN_VALUE = new RegExp(String.raw`^${CHANGE}\s*(?:·\s*)?(?<value>.+)$`);
 
-function changeOf(m, offset) {
-  const [icon, arrow, sign1, qualifier, sign2, number] = m.slice(offset, offset + 6);
-  if (!PERCENT_NUMBER.test(number)) return null;
-  let sign = sign1 || sign2 || '';
-  if (!sign && arrow) sign = UP.test(arrow) ? '+' : DOWN.test(arrow) ? '-' : '';
+function changeOf({ open, icon, arrow, sign1, qualifier, sign2, number, close }, lang) {
+  if (Boolean(open) !== Boolean(close) || (sign1 && sign2)) return null;
+  // Deltas retain the displayed digits, so either decimal convention is safe.
+  const format = numberFormat(lang);
+  if (!normalizedDigits(number, format) && !normalizedDigits(number, { ...format, comma: !format.comma })) return null;
+  const direction = UP.test(arrow) ? '+' : DOWN.test(arrow) ? '-' : '';
+  const sign = sign1 || sign2 || direction;
+  if (direction && direction !== sign) return null;
   return { delta: `${icon && !sign ? '[icon] ' : ''}${qualifier ?? ''}${sign}${number}%`, cued: Boolean(icon || arrow || sign || qualifier) };
 }
 
@@ -101,19 +125,14 @@ function changeOf(m, offset) {
  */
 export function splitChange(text, { lang = '' } = {}) {
   const t = String(text ?? '').trim().replace(MINUS, '-').replace(/\s+/g, ' ');
-  if (!t || t.length > 80) return null;
-  let m = VALUE_THEN_CHANGE.exec(t);
-  if (m) {
-    const change = changeOf(m, 2);
-    const rest = m[1].trim();
-    if (change && !rest) return { value: null, delta: change.delta };
-    const value = change ? parseNumber(rest, { lang }) : null;
-    if (value !== null) return { value, delta: change.delta };
-  }
-  m = CHANGE_THEN_VALUE.exec(t);
-  if (m) {
-    const change = changeOf(m, 1);
-    const value = change?.cued ? parseNumber(m[7].trim(), { lang }) : null;
+  if (t.length > 80 || !t.includes('%')) return null;
+  for (const pattern of [VALUE_THEN_CHANGE, CHANGE_THEN_VALUE]) {
+    const parts = pattern.exec(t)?.groups;
+    if (!parts) continue;
+    const change = changeOf(parts, lang);
+    if (!change || (pattern === CHANGE_THEN_VALUE && !change.cued)) continue;
+    if (!parts.value) return { value: null, delta: change.delta };
+    const value = parseNumber(parts.value, { lang });
     if (value !== null) return { value, delta: change.delta };
   }
   return null;
@@ -164,7 +183,8 @@ export function csvField(value) {
   if (value === null || value === undefined) s = '';
   else if (typeof value === 'object') s = value.value === null ? String(value.delta) : `${value.value} ${value.delta}`;
   else s = String(value);
-  if (/^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && !/^[+-]\d[\d.,]*%?$/.test(s))) s = `'${s}`;
+  const formula = /^[\t\r\n]/.test(s) || (/^\s*[=+@-]/.test(s) && !/^[+-]\d[\d.,]*%?$/.test(s));
+  if (typeof value !== 'number' && formula) s = `'${s}`;
   return /[",\n\r]|^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

@@ -25,27 +25,48 @@ export async function setNotice(notice) {
   else await ext.storage.local.remove('notice');
 }
 
-let migration = null;
+// Options, the popup and permission prompts all edit the same storage key. Even a
+// read can write a migration, so include it in the same queue as list edits.
+let settingsQueue = Promise.resolve();
 
-export async function getSettings() {
+function withSettings(edit) {
+  const result = settingsQueue.then(readSettings).then(edit);
+  settingsQueue = result.catch(() => {}); // A failed edit must not block the next one.
+  return result;
+}
+
+export function getSettings() {
+  return withSettings();
+}
+
+async function readSettings() {
   const { settings } = await ext.storage.local.get('settings');
   const result = migrateSettings(settings, DEFAULT_SETTINGS);
   if (result.migrated) {
     // Persist once so the stored shape is explicit from now on.
-    migration ??= (async () => {
-      await ext.storage.local.set({ settings: result.settings });
-      if (result.keptRestricted) await setNotice('upgrade-kept');
-    })().finally(() => {
-      migration = null;
-    });
-    await migration;
+    await ext.storage.local.set({ settings: result.settings });
+    if (result.keptRestricted) await setNotice('upgrade-kept');
   }
   return result.settings;
 }
 
-/** Validates and stores a settings patch. Returns the full settings. */
-export async function updateSettings(patch) {
-  const current = await getSettings();
+/** A patch function receives the latest settings. Returning null skips the write. */
+export function updateSettings(patch, { stillValid } = {}) {
+  return withSettings(async (current) => {
+    const changes = typeof patch === 'function' ? patch(current) : patch;
+    if (changes == null) return current;
+    const next = await saveSettings(current, changes);
+    // Stop or session end can cancel a prompt while storage.set is in flight.
+    // Undo that grant before any other read or edit sees it.
+    if (stillValid && !stillValid()) {
+      await ext.storage.local.set({ settings: current });
+      return current;
+    }
+    return next;
+  });
+}
+
+async function saveSettings(current, patch) {
   const next = { ...current };
   if ('label' in patch) next.label = cleanLabel(patch.label, 48);
   if ('port' in patch) {
@@ -58,8 +79,17 @@ export async function updateSettings(patch) {
   if ('tabScope' in patch) next.tabScope = patch.tabScope === 'agent' ? 'agent' : 'all';
   for (const key of ['allowedSites', 'blockedSites']) {
     if (key in patch) {
-      const list = (patch[key] ?? []).map(normalizeSitePattern).filter(Boolean);
-      next[key] = [...new Set(list)].slice(0, 500);
+      const list = (patch[key] ?? []).map((pattern) => {
+        const normalized = normalizeSitePattern(pattern);
+        if (normalized) return normalized;
+        // Editing one rule must not silently discard a rule accepted by an older version.
+        if (current[key].includes(pattern)) return pattern;
+        throw new Error('Enter a site such as example.com or https://example.com.');
+      });
+      next[key] = [...new Set(list)];
+      if (next[key].length > 500) {
+        throw new Error(`The ${key === 'allowedSites' ? 'allowed' : 'blocked'} list is full. Remove a rule before adding another (500 maximum).`);
+      }
     }
   }
   next.settingsVersion = SETTINGS_VERSION;

@@ -93,6 +93,7 @@ test('get_text separates a change badge from the value, in either order', () => 
   assert.equal(agent.separateChange('↑ >1,000.0% 12,345'), '↑>1,000.0% · 12,345');
   assert.equal(agent.separateChange('[icon] 40.3% 89'), '[icon] 40.3% · 89');
   assert.equal(agent.separateChange('40% 3'), '40% 3');
+  assert.equal(agent.separateChange('1 234,5%'), '1 234,5%');
   assert.equal(agent.separateChange('Store 1'), 'Store 1');
 });
 

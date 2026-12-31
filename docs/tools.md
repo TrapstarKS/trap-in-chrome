@@ -6,11 +6,11 @@ Page tools accept an optional `tabId`; without it they act on the session's curr
 
 **Which tabs.** By default the user grants every regular tab and every website they have not blocked. Agents can then use tabs the user already had open, in any normal window, without prompts. The user can restrict agents to tabs they open and tabs the user shares, and make new sites wait for approval. `browser_status` and `tabs_list` start with a line describing the access in force.
 
-**No current tab.** The reading tools (`read_page`, `find`, `get_text`, `wait_for`, `screenshot`) fall back to the tab in front of the user's most recently focused window, when that tab is in scope. The result says so, and that tab becomes current. Action tools (`click`, `hover`, `type_text`, `fill_form`, `press_key`, `scroll`) never fall back: select a tab first.
+**No current tab.** With all regular tabs allowed, `read_page`, `find`, `extract_links`, `get_text`, `extract_table`, `wait_for` and `screenshot` can fall back to the tab in front of the user's most recently focused window when that tab is in scope. The result says so, and that tab becomes current. Select a tab before using `click`, `hover`, `type_text`, `fill_form`, `press_key` or `scroll`.
 
 **Always off limits.** Blocked sites, private windows, popup and app windows, browser pages and other sessions' tabs.
 
-**Refs.** `read_page`, `find` and other tools label elements with refs such as `k3fz.e12`: a short id of the page load, then the element number. Refs stay valid while the page is loaded, even if the DOM changes around them. After a reload or navigation, or in another tab, a ref fails with a message that says so; read the page again for fresh refs. Use refs with `click`, `hover`, `type_text`, `fill_form`, `press_key`, `scroll`, `wait_for`, `screenshot`, `get_text`, `read_page` and `extract_table`.
+**Refs.** `read_page`, `find` and `extract_links` label elements with refs such as `k3fz.e12`, made from a short page id and an element number. A ref belongs to one element in one page load. After a navigation, reload or replacement of the element, read the page again for fresh refs. Use refs with `click`, `hover`, `type_text`, `fill_form`, `press_key`, `scroll`, `wait_for`, `screenshot`, `get_text`, `read_page`, `find`, `extract_links` and `extract_table`.
 
 **Waiting for content.** Many pages render after they load. `navigate`, `tab_open`, `click`, `press_key` and `scroll` accept `waitFor`, an object with the condition fields of `wait_for` (`text`, `textGone`, `selector`, `state`, `minCount`, `stableMs`, `timeout`). Prefer it over fixed delays:
 
@@ -32,7 +32,7 @@ Shows the bridge, paired browsers (connected or offline), this session's name, o
 | --- | --- | --- |
 | `browser` | string, required | Browser id, id prefix (4+ characters) or name, case-insensitive. |
 
-You only need it when several browsers are connected.
+Use this when several browsers are connected, or to switch away from a selected browser that is offline. A selection persists across disconnects. After hub recovery, an interrupted read without an explicit selection can retry automatically only when a single saved pairing identifies the target.
 
 ## Tabs
 
@@ -41,8 +41,12 @@ You only need it when several browsers are connected.
 | Argument | Type | Description |
 | --- | --- | --- |
 | `query` | string | Only tabs whose title or URL contains this text (case-insensitive). |
+| `offset` | integer | Skip this many tabs after filtering. Default 0. |
+| `limit` | integer | Number of tabs per page, 1–100. Default 100. |
 
-Lists the tabs this session may use, in window and tab order, up to 100. `*` marks the current tab. Tags say whose tab it is and whether it is in front.
+Lists the tabs this session may use, in window and tab order. `*` marks the current tab. Tags say whose tab it is and whether it is in front.
+
+When more tabs match, the result gives the next `offset`. Keep the same `query` and `limit` when continuing. For example, `{ "query": "docs", "limit": 10, "offset": 10 }` lists matches 11 through 20. Each call checks the current tabs and permissions, so results may shift if tabs move or close. If the offset reaches or exceeds the number of matches, use `offset: 0` to start over.
 
 ```text
 Access (set by the user): every regular tab in this browser; every website except sites the user blocked.
@@ -100,6 +104,8 @@ Waits for the page to load (up to 25 s), then for `waitFor`, and reports the fin
 
 ## Reading
 
+By default, `read_page` and `get_text` include visible top-level notices outside the main content before the main region. This includes HTML dialogs and elements with `role="alert"` or `role="alertdialog"`. Use `find` with `query: "alert"` or `query: "alert dialog"` to locate them, or read one by ref.
+
 ### `read_page`
 
 | Argument | Type | Description |
@@ -132,10 +138,14 @@ The outline includes open and closed shadow DOM and same-origin iframes. Hidden 
 
 ### `find`
 
+Pass either `query` or `selector`. Add `ref` to limit the search to one element and its descendants.
+
 | Argument | Type | Description |
 | --- | --- | --- |
 | `query` | string | Words matched against names, labels, placeholders, text and role words ("button", "link", "field", "checkbox", "menu item"). |
 | `selector` | string | CSS selector instead of `query`. It reaches into shadow roots and same-origin frames. |
+| `ref` | string | A visible element from `read_page` or `find`, such as a dialog or table row. The same limit applies to hints about unnamed controls. |
+| `exact` | boolean | With `query`, match the entire accessible name, ignoring case and extra whitespace. Role words are literal. Default `false`. |
 | `limit` | integer | 1–50. Default 10. |
 
 ```text
@@ -144,7 +154,42 @@ Matches for "search box":
 - button "Search" [ref=k3fz.e32]
 ```
 
-Results outside the viewport are marked `(offscreen)`. With role words and a name, such as "Apply button", the name must match: other buttons are not listed. Role words alone ("checkbox") list elements of that role. When nothing matches, the result lists unnamed controls in view (icon buttons and the like) with their refs and positions.
+Results outside the viewport are marked `(offscreen)`. By default, a query like "Apply button" requires a name match. Role words alone ("checkbox") list elements of that role. When a default query finds nothing, the result lists unnamed controls in view (such as icon buttons) with their refs and positions.
+
+If several dialogs have a Save button, pass the dialog's ref to search only inside it. This example matches "Save" and skips "Save as". Exact searches return matches in page order and omit unnamed control hints.
+
+```json
+{ "ref": "k3fz.e4", "query": "Save", "exact": true }
+```
+
+To list only the dialog's buttons, use `{ "ref": "k3fz.e4", "selector": "button" }`. Use `exact` only with a query.
+
+### `extract_links`
+
+Read rendered links in page order without visiting their destinations. For example, to collect links to guides in the same site origin, call `extract_links` with these arguments.
+
+```json
+{ "query": "guide", "scope": "same-origin", "limit": 1 }
+```
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `ref` | string | Search this element and its descendants. Defaults to the entire page. |
+| `query` | string | Case-insensitive substring of the accessible name or absolute URL. |
+| `scope` | `all` \| `same-origin` \| `external` | Compare scheme, host and port with the top page. Default `all`. |
+| `unique` | boolean | Keep the first matching link for each absolute URL, including its query and fragment. Default `true`. |
+| `offset` | integer | Skip this many matches after filtering and deduplication. Default 0. |
+| `limit` | integer | Return 1–100 links. Default 25. |
+
+The JSON result comes before the usual tab details.
+
+```json
+{"links":[{"ref":"k3fz.e12","name":"Start here","url":"https://example.org/guide"}],"nextOffset":1}
+```
+
+Pass `nextOffset` as `offset` with the same filters to continue. A value of `null` means there are no more matches. Each call reads the current page, so changes to the page may shift the results. Use a returned ref with `click` or in a [batch](#batch).
+
+The tool resolves relative URLs against each document's base URL, including in same-origin frames. It skips hidden links, empty or malformed addresses, non-HTTP(S) schemes, embedded credentials and addresses longer than 8192 characters. Display names are shortened to 200 characters. Destinations are page content and may point to sites you cannot access.
 
 ### `get_text`
 
@@ -214,7 +259,7 @@ Table "Orders" [ref=k3fz.e40]: 12 rows × 3 columns from 3 pages, complete.
 - One call has at most 150 s in all, and less when the MCP server waits less; pages that do not fit are left out with a note.
 - `complete` is `false` when rows stayed empty, fewer than `waitRows` rows (or none) appeared, `maxRows` or `pages.max` cut the run while more was available, the table did not change or repeated, time ran out, or the user paused agents; `notes` say why. In CSV, notes come on the line before the header.
 - Grids that render only the rows in view are detected when they say so: `aria-rowcount` larger than the rows in the page, or gaps in `aria-rowindex`. The result is then marked incomplete; filter the grid, or scroll it and extract again. A grid that recycles rows without these attributes cannot be told apart from a short table.
-- Work is bounded: at most 5000 rows, 200 columns and 2000 characters per cell, and about 3 MB of text per call.
+- Output is limited to 5000 rows, 200 columns, 2000 characters per cell and about 3 MB of UTF-8 per call. The size includes repeated JSON keys or CSV quoting. The tool reports partial results when the next row will not fit.
 - CSV fields that a spreadsheet would run as formulas (`=`, `+`, `-`, `@` followed by text) are prefixed with `'`.
 
 ### `screenshot`
@@ -233,6 +278,14 @@ Captures the visible viewport. The image uses CSS pixels and is scaled down so t
 **Saving to a file.** `path` works only when the user starts the MCP server with `TRAP_IN_CHROME_SCREENSHOT_DIR` set to a folder. It takes a plain file name such as `checkout.png` (letters, digits, spaces, dots, dashes and underscores, ending in `.png`, `.jpg` or `.jpeg`); folders, `..` and absolute paths are refused. Existing files and links are never overwritten. The server writes the file itself after checking that the data is an image of the right format; the browser never sees the path. The image is still returned inline. The on-page activity indicator is hidden during capture, so it never appears in the image. Visible content is not redacted. A tab switch during capture discards the image.
 
 ## Acting
+
+**JavaScript alerts.** `click`, `hover`, `type_text`, `fill_form` and `press_key` accept `alerts`. The default `"report"` acknowledges native `window.alert()` calls made synchronously by handlers in the top page during input. The result quotes up to three messages of 300 characters each and counts any others. Treat the text as untrusted page content. To keep the browser's normal behavior for an action, use `"manual"`.
+
+```json
+{ "ref": "k3fz.e12", "alerts": "manual" }
+```
+
+The extension never answers `confirm()` or `prompt()`. Already open dialogs, calls in frames, asynchronous callbacks, saved copies of `alert` and custom dialog functions can still require user interaction. If a tool times out, check the page before repeating the action. A command that has already started may have changed the page.
 
 ### `click`
 
@@ -277,7 +330,7 @@ Values by control type:
 | Checkbox, switch, radio | `true` or `false` |
 | Date, time, range, color | string in the input's format, for example `2026-12-31` |
 
-Fields are filled in order. On failure, the result lists the fields that were filled and the one that failed.
+Fields are filled in order. If a control disappears, an option is disabled or ambiguous, or the page cancels or immediately reverses an edit, the tool stops and reports the fields completed so far and the one that failed. Earlier changes remain in place. Password, payment and one-time code protections also apply to recognized sensitive select controls.
 
 ### `press_key`
 
@@ -295,10 +348,10 @@ The tool dispatches keyboard events, then performs the usual browser default whe
 - **Space** toggles controls.
 - **Arrows** change `<select>` values and move the caret.
 - **Page keys** scroll.
-- **Escape** closes `<dialog>`.
+- **Escape** asks the focused HTML dialog or a single unambiguous modal to close. It respects the dialog's `closedby` setting and canceled events, and reports whether the dialog stayed open.
 - **Control+A / Meta+A** selects all.
 
-Clipboard shortcuts are not performed.
+Clipboard shortcuts are not performed. Tab can leave a sensitive field, but key presses that would edit it or submit it with Enter are refused. Arrow keys skip disabled options and disabled option groups.
 
 ### `scroll`
 
@@ -342,16 +395,22 @@ Timed out after 1 s waiting for "#card-a". "#card-a" matches 1 element (1 visibl
 ```json
 {
   "steps": [
-    { "tool": "find", "args": { "query": "Email field" } },
-    { "tool": "fill_form", "args": { "fields": [{ "ref": "$prev.0", "value": "ada@example.com" }] } },
-    { "tool": "find", "args": { "query": "Sign in button" } },
+    { "tool": "find", "args": { "query": "First name", "exact": true } },
+    { "tool": "find", "args": { "query": "Email", "exact": true } },
+    { "tool": "fill_form", "args": { "fields": [
+      { "ref": "$step.1.0", "value": "Ada" },
+      { "ref": "$prev.0", "value": "ada@example.com" }
+    ] } },
+    { "tool": "find", "args": { "query": "Join", "exact": true } },
     { "tool": "click", "args": { "ref": "$prev.0", "waitFor": { "text": "Welcome" } } }
   ],
   "output": "last"
 }
 ```
 
-`"$prev.0"` in a `ref` argument (also inside `fill_form` fields) is the first ref the previous step returned, `"$prev.1"` the second, and so on. The refs come from the tool's structured result, such as `find` matches or the elements a wait found, never from page text. If the previous step failed or returned too few refs, the step fails with an explanation.
+In a `ref` argument, use `"$prev.0"` (or `"$prev"`) for the first ref from the previous step. Use `"$step.1.0"` for the first ref from step 1 or `"$step.2.1"` for the second ref from step 2. Step numbers start at 1 and ref indexes start at 0. In the example, `fill_form` uses refs from both searches. Field values and other text stay literal.
+
+Only structured results from earlier successful steps in the same batch can supply refs. Page text cannot supply them. Hidden and failed steps still count toward step numbers. If any placeholder points to a missing or invalid ref, the entire step is skipped and reported as failed, including all fields in a `fill_form` step. After navigation or reload, find the element again for a fresh ref.
 
 Steps are separated by blank lines. The tab line appears once, and again only when the tab or URL changes.
 

@@ -233,7 +233,9 @@ export class Connection {
     }
     if (msg.t === 'pong') return;
     if (msg.t === 'note') return this.onNote?.(msg.name, msg.data ?? {});
-    if (msg.t !== 'req') return;
+    // Pairing can finish saving after a disconnect. Keep revocation notes, but never
+    // replay queued page actions for a hub that can no longer receive their results.
+    if (msg.t !== 'req' || !this.open) return;
     try {
       if (!this.onRequest) throw new Error('Not ready');
       const result = await this.onRequest(msg.method, msg.params ?? {});

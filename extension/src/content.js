@@ -39,6 +39,9 @@
       elToRef.set(el, ref);
       refToEl.set(ref, new WeakRef(el));
       if (refCounter % 500 === 0) pruneRefs();
+    } else if (!refToEl.has(ref)) {
+      // The page may reattach a node that was detached when pruneRefs ran.
+      refToEl.set(ref, new WeakRef(el));
     }
     return ref;
   }
@@ -149,14 +152,18 @@
     return a;
   }
 
-  /** Walks rendered elements in document order. visit(el, depth) returns false to skip children. */
+  const STOP_WALK = Symbol('stop');
+
+  /** Visit rendered elements in order. Return false to skip children, STOP_WALK to finish. */
   function walk(root, visit) {
     const stack = [[root, 0]];
     while (stack.length) {
       const [node, depth] = stack.pop();
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       if (isHidden(node)) continue;
-      if (visit(node, depth) === false) continue;
+      const result = visit(node, depth);
+      if (result === STOP_WALK) return;
+      if (result === false) continue;
       const kids = childNodesOf(node);
       for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i], depth + 1]);
     }
@@ -178,14 +185,18 @@
           out.push(m);
         }
       }
-      for (const el of r.querySelectorAll('*')) {
-        const sr = shadowOf(el);
-        if (sr) visitRoot(sr);
-        if (el.localName === 'iframe' || el.localName === 'frame') {
-          try {
-            if (el.contentDocument) visitRoot(el.contentDocument);
-          } catch { /* cross-origin */ }
-        }
+      // Only the initial scope can itself be a shadow host or a frame.
+      if (r === root && root !== document) visitEmbedded(r);
+      for (const el of r.querySelectorAll('*')) visitEmbedded(el);
+    };
+    const visitEmbedded = (el) => {
+      if (isOurs(el)) return;
+      const sr = shadowOf(el);
+      if (sr) visitRoot(sr);
+      if (el.localName === 'iframe' || el.localName === 'frame') {
+        try {
+          if (el.contentDocument) visitRoot(el.contentDocument);
+        } catch { /* cross-origin */ }
       }
     };
     visitRoot(root);
@@ -337,7 +348,7 @@
   }
 
   /** Visible-ish text content for names, including alt text and aria-labels of descendants. */
-  function contentText(el, budget = 200) {
+  function contentText(el, budget = 200, requireComplete = false) {
     let out = '';
     const alts = [];
     const stack = [el];
@@ -370,6 +381,8 @@
       const kids = childNodesOf(node);
       for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
     }
+    // An exact search must never accept a prefix that happens to end at the budget.
+    if (requireComplete && stack.length) return null;
     if (!alts.length) return collapse(out);
     // A thumbnail next to its own name ("Bitcoin" image + "Bitcoin") is said once.
     const plain = collapse(out.replace(/\u0002\d+\u0002/g, ' ')).toLowerCase();
@@ -393,7 +406,7 @@
     return clone.textContent || (label.contains(control) ? '' : label.textContent);
   }
 
-  function nameOf(el, role) {
+  function nameOf(el, role, exact = false) {
     const labelledby = el.getAttribute('aria-labelledby');
     if (labelledby) {
       const t = collapse(byIdText(el, labelledby));
@@ -424,7 +437,8 @@
     if (tag === 'iframe' || tag === 'frame') return collapse(el.title || el.name);
     if (tag === 'details') return collapse(el.querySelector(':scope > summary')?.textContent);
     if (role && NAME_FROM_CONTENT.has(role)) {
-      const t = contentText(el, 200);
+      const t = contentText(el, exact ? 8192 : 200, exact);
+      if (t === null) return '';
       if (t) return t;
     }
     if (role === 'textbox' && el.isContentEditable) {
@@ -434,7 +448,7 @@
   }
 
   function isSensitive(el) {
-    if (el.localName !== 'input' && el.localName !== 'textarea') return false;
+    if (el.localName !== 'input' && el.localName !== 'textarea' && el.localName !== 'select') return false;
     if (el.localName === 'input' && inputType(el) === 'password') return true;
     return SENSITIVE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '');
   }
@@ -518,7 +532,7 @@
       const ph = el.getAttribute('placeholder');
       if (ph && collapse(ph) !== name) parts.push(`placeholder=${quote(truncate(ph, 80))}`);
     }
-    if (el.localName === 'select') {
+    if (el.localName === 'select' && !isSensitive(el)) {
       const opts2 = [...el.options].map((o) => collapse(o.label || o.text));
       const shown = opts2.slice(0, 25).map(quote).join(', ');
       parts.push(`options=[${shown}${opts2.length > 25 ? `, …+${opts2.length - 25}` : ''}]`);
@@ -546,6 +560,7 @@
   const INTERACTIVE_SELECTOR = 'a[href], button, input, select, textarea, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [contenteditable=""], [contenteditable="true"]';
 
   const SIDE_ROLES = new Set(['navigation', 'complementary', 'tree']);
+  const ALERT_ROLES = new Set(['alert', 'alertdialog']);
   const COLLAPSE_MIN_CONTROLS = 12;
   const COLLAPSE_MIN_TEXT = 600;
 
@@ -564,12 +579,15 @@
     return best;
   }
 
-  /** Open dialogs outside `main`, which hold what the user sees first (modals, consent banners). */
-  function openDialogsOutside(main) {
+  /** Read current notices before a long main region, even inside a collapsed sidebar. */
+  function noticesOutside(main) {
+    const selector = 'dialog[open], [role=dialog], [role=alert i], [role=alertdialog i], [aria-modal="true"]';
     const out = [];
-    for (const el of document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal="true"]')) {
-      if (isHidden(el) || (main && (main.contains(el) || el.contains(main)))) continue;
-      if (out.some((d) => d.contains(el))) continue;
+    for (const el of document.querySelectorAll(selector)) {
+      if (main && (main.contains(el) || el.contains(main))) continue;
+      if (isHidden(el) || el.closest('[aria-hidden="true"]')) continue;
+      // A dialog can itself contain alerts. Read the outermost notice once.
+      if (el.parentElement?.closest(selector)) continue;
       out.push(el);
     }
     return out;
@@ -600,6 +618,7 @@
     const interactiveOnly = filter === 'interactive';
     const focused = !ref && region !== 'all';
     const main = focused ? mainRegion() : null;
+    const notices = focused ? noticesOutside(main) : [];
     const lines = [];
     const refs = [];
     const sections = [];
@@ -633,7 +652,7 @@
     const visit = (node, depth, acc, guard, skip) => {
       if (guard > 600 || (truncated && omitted > 3000)) return;
       if (node.nodeType === Node.TEXT_NODE) {
-        if (!interactiveOnly && acc && !acc.mute && node.nodeValue) acc.text += ` ${node.nodeValue}`;
+        if (acc && (!interactiveOnly || acc.notice) && !acc.mute && node.nodeValue) acc.text += ` ${node.nodeValue}`;
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -641,6 +660,7 @@
       if (el !== root && isHidden(el)) return;
       const role = roleOf(el);
       if (skip?.has(el)) {
+        if (el !== main) return;
         flush(acc, depth);
         push(interactiveOnly ? 0 : depth, `${role ?? 'region'} [ref=${refFor(el)}] (shown above)`, el);
         return;
@@ -661,10 +681,12 @@
       }
       const interactive = (role && INTERACTIVE_ROLES.has(role)) || (!role && el !== document.body && isFocusable(el));
       let emit;
-      if (interactiveOnly) emit = interactive || role === 'heading' || role === 'dialog' || role === 'iframe';
+      if (interactiveOnly) emit = interactive || role === 'heading' || role === 'dialog' || role === 'iframe' || ALERT_ROLES.has(role);
       else emit = interactive || (role && STRUCTURE_ROLES.has(role) && (role !== 'group' && role !== 'figure' ? true : !!nameOf(el, role)));
       if (el === root && ref) emit = true;
       const kids = childNodesOf(el);
+      // Empty live regions are often mounted before there is anything to announce.
+      if (role === 'alert' && el !== root && !kids.length && !nameOf(el, role)) return;
       if (!emit) {
         for (const kid of kids) visit(kid, depth, acc, guard + 1, skip);
         return;
@@ -679,31 +701,30 @@
       push(lineDepth, GROUPING_ROLES.has(role) && !nameOf(el, role) ? `${role} [ref=${refFor(el)}]` : describe(el, { role: role ?? (el.isContentEditable ? 'textbox' : 'generic') }), el);
       const summarized = (role && NAME_FROM_CONTENT.has(role) && !GROUPING_ROLES.has(role)) || role === 'textbox' || role === 'img' || role === 'combobox' || role === 'listbox' || el.localName === 'select';
       if (summarized && !el.querySelector(INTERACTIVE_SELECTOR) && !shadowOf(el)) return;
-      const childAcc = { text: '', mute: summarized };
+      const childAcc = { text: '', mute: summarized, notice: ALERT_ROLES.has(role) };
       for (const kid of kids) visit(kid, depth + 1, childAcc, guard + 1, skip);
       flush(childAcc, depth + 1);
     };
 
     const header = [`Page: ${quote(document.title || '')} ${location.href}`];
+    for (const notice of notices) {
+      const acc = { text: '', mute: false };
+      visit(notice, 0, acc, 0, null);
+      flush(acc, 0);
+    }
     if (main) {
       // Main content first, so a budget-limited outline shows what matters; the rest follows.
-      const dialogs = openDialogsOutside(main);
-      for (const dialog of dialogs) {
-        const acc = { text: '', mute: false };
-        visit(dialog, 0, acc, 0, null);
-        flush(acc, 0);
-      }
       const mainAcc = { text: '', mute: false };
       visit(main, 0, mainAcc, 0, null);
       flush(mainAcc, 0);
       if (!truncated) lines.push('Outside main:');
       const restAcc = { text: '', mute: false };
-      visit(root, 0, restAcc, 0, new Set([main, ...dialogs]));
+      visit(root, 0, restAcc, 0, new Set([main, ...notices]));
       flush(restAcc, 0);
       header.push(`Main content first${collapsed ? '; large navigation and sidebars are collapsed' : ''}. Pass region "all" for document order${collapsed ? ' with nothing collapsed' : ''}.`);
     } else {
       const rootAcc = { text: '', mute: false };
-      visit(root, 0, rootAcc, 0, null);
+      visit(root, 0, rootAcc, 0, notices.length ? new Set(notices) : null);
       flush(rootAcc, 0);
       if (collapsed) header.push('Large navigation and sidebars are collapsed; pass their ref to read them, or region "all".');
     }
@@ -749,13 +770,14 @@
     slider: ['slider', 'range'],
     spinbutton: ['number', 'spinner', 'field', 'input'],
     dialog: ['dialog', 'modal', 'popup'],
+    alertdialog: ['alertdialog', 'dialog', 'modal', 'popup'],
     gridcell: ['cell'],
   };
   /** Words that only ever name a kind of control. Other words must match a name or label. */
   const PURE_ROLE_WORDS = new Set([
     'button', 'btn', 'link', 'anchor', 'input', 'field', 'textbox', 'searchbox', 'box', 'checkbox', 'radio', 'dropdown',
     'combobox', 'listbox', 'option', 'choice', 'heading', 'image', 'img', 'picture', 'icon', 'menu', 'menuitem', 'item',
-    'treeitem', 'switch', 'toggle', 'slider', 'spinner', 'dialog', 'modal', 'control', 'element', 'cell', 'tab',
+    'treeitem', 'switch', 'toggle', 'slider', 'spinner', 'dialog', 'alert', 'alertdialog', 'modal', 'control', 'element', 'cell', 'tab',
   ]);
 
   /** "options" → "option", "buttons" → "button", for role words only. */
@@ -836,9 +858,9 @@
   }
 
   /** Short list of unnamed controls in view, for "nothing matches" hints. */
-  function unnamedControlsInView(limit = 8) {
+  function unnamedControlsInView(root, limit = 8) {
     const out = [];
-    walk(document.body || document.documentElement, (el) => {
+    walk(root, (el) => {
       if (out.length >= limit) return false;
       const role = roleOf(el);
       const interactive = (role && INTERACTIVE_ROLES.has(role)) || (!role && isFocusable(el));
@@ -852,29 +874,55 @@
     return out;
   }
 
-  function find({ query, selector, limit = 10 }) {
-    if (!query && !selector) throw new AgentError('Pass query or selector.');
-    if (selector) {
-      const matches = deepQueryAll(selector).filter((el) => !isHidden(el));
+  function describeMatch(el) {
+    const role = roleOf(el);
+    const name = ALERT_ROLES.has(role) ? nameOf(el, role) || collapse(el.innerText ?? el.textContent) : undefined;
+    return describe(el, { role, name });
+  }
+
+  function find({ query, selector, ref, exact = false, limit = 10 }) {
+    const q = norm(query);
+    if (!q && !selector?.trim()) throw new AgentError('Pass query or selector.');
+    if (exact && selector) throw new AgentError('Use exact with query only. Omit selector to match a name.');
+    if (q && selector) throw new AgentError('Pass only one of query or selector.');
+    const scope = ref != null ? resolveRef(ref) : null;
+    const root = scope ?? document.body ?? document.documentElement;
+    const where = scope ? ` within ${cleanRef(ref)}` : '';
+    if (scope && isHidden(scope)) throw new AgentError(`Element ${cleanRef(ref)} is hidden. Use a visible ref from read_page or find.`);
+    if (selector || exact) {
+      let matches;
+      if (selector) {
+        matches = deepQueryAll(selector, scope ?? document).filter((el) => !isHidden(el));
+        // querySelectorAll only returns descendants. Include the scope itself, like walk.
+        if (scope?.matches(selector)) matches.unshift(scope);
+      } else {
+        matches = [];
+        walk(root, (el) => {
+          if (norm(nameOf(el, roleOf(el), true)) === q) matches.push(el);
+        });
+      }
+      if (!matches.length) {
+        const text = selector ? `No visible element matches ${quote(selector)}${where}.` : `Nothing matches ${quote(query)} exactly${where}. Try without exact.`;
+        return { text, refs: [] };
+      }
       const shown = matches.slice(0, limit);
-      const lines = shown.map((el) => `- ${describe(el)}${inViewport(el) ? '' : ' (offscreen)'}`);
-      if (!lines.length) return { text: `No visible element matches ${quote(selector)}.`, refs: [] };
+      const lines = shown.map((el) => `- ${describeMatch(el)}${inViewport(el) ? '' : ' (offscreen)'}`);
       const more = matches.length > limit ? `\n… ${matches.length - limit} more` : '';
-      return { text: `${matches.length} match(es) for ${quote(selector)}:\n${lines.join('\n')}${more}`, refs: shown.map(refFor) };
+      const count = matches.length === 1 ? '1 match' : `${matches.length} matches`;
+      return { text: `${count} for ${quote(selector || query)}${where}:\n${lines.join('\n')}${more}`, refs: shown.map(refFor) };
     }
-    const q = collapse(query).toLowerCase();
-    const words = q.split(/\s+/).filter(Boolean).map(roleWord);
+    const words = q.replace(/\balert dialogs?\b/g, 'alertdialog').split(/\s+/).filter(Boolean).map(roleWord);
     const candidates = new Map();
-    walk(document.body || document.documentElement, (el) => {
+    walk(root, (el) => {
       const role = roleOf(el);
       const interactive = (role && INTERACTIVE_ROLES.has(role)) || isFocusable(el);
-      if (interactive || role === 'heading' || role === 'img' || role === 'dialog' || role === 'tab') {
+      if (interactive || role === 'heading' || role === 'img' || role === 'dialog' || role === 'tab' || ALERT_ROLES.has(role)) {
         candidates.set(el, role ?? 'generic');
       }
       return true;
     });
     // Text matches: smallest element whose own text contains the query.
-    const tw = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let n;
     let scanned = 0;
     while ((n = tw.nextNode()) && scanned < 20000) {
@@ -884,22 +932,28 @@
       const lower = v.toLowerCase();
       if (!words.some((w) => w.length > 2 && lower.includes(w)) && !lower.includes(q)) continue;
       const parent = n.parentElement;
-      if (!parent || isHidden(parent)) continue;
-      const target = parent.closest('a[href], button, label, [role=button], [role=link], li, td, th, h1, h2, h3, h4, h5, h6, p, span, div') || parent;
+      if (!parent || isHidden(parent) || parent.closest('[aria-hidden="true"]')) continue;
+      const closest = parent.closest('a[href], button, label, [role=button], [role=link], li, td, th, h1, h2, h3, h4, h5, h6, p, span, div');
+      const target = closest && root.contains(closest) ? closest : parent;
       if (!candidates.has(target)) candidates.set(target, roleOf(target) ?? 'text');
     }
     const scored = [];
     const roleCounts = new Map();
     for (const [el, role] of candidates) {
       if (isOurs(el)) continue;
-      const name = nameOf(el, role === 'generic' || role === 'text' ? null : role).toLowerCase() || contentText(el, 200).toLowerCase();
+      const message = ALERT_ROLES.has(role) ? collapse(el.innerText ?? el.textContent).toLowerCase() : null;
+      const name = nameOf(el, role === 'generic' || role === 'text' ? null : role).toLowerCase() || (message ?? contentText(el, 200).toLowerCase());
+      if (role === 'alert' && !name) continue;
       const extra = [el.getAttribute('placeholder'), el.getAttribute('title'), el.getAttribute('aria-describedby') ? byIdText(el, el.getAttribute('aria-describedby')) : '', el.id, el.getAttribute('name')]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
-      const hay = `${name} ${extra}`;
+      const hay = message && name !== message ? `${name} ${extra} ${message}` : `${name} ${extra}`;
       const roleWords = ROLE_WORDS[role] ?? [];
       const isRoleWord = (w) => w === role || roleWords.includes(w);
+      const roleMatched = words.some(isRoleWord);
+      // A notice includes its controls' text. A button query should return the button alone.
+      if (ALERT_ROLES.has(role) && !roleMatched && words.some((w) => PURE_ROLE_WORDS.has(w))) continue;
       // Words that are not about the kind of control must match its name or label, so
       // "Apply button" never lists every other button.
       const nameWords = words.filter((w) => !PURE_ROLE_WORDS.has(w) && !isRoleWord(w));
@@ -912,14 +966,12 @@
       else if (name.includes(q)) score += 55;
       else if (extra.includes(q)) score += 40;
       let matchedWords = 0;
-      let roleMatched = false;
       for (const w of words) {
         if (hay.includes(w)) {
           matchedWords++;
           score += 12;
         } else if (isRoleWord(w)) {
           matchedWords++;
-          roleMatched = true;
           score += 10;
         }
       }
@@ -936,20 +988,20 @@
     scored.sort((a, b) => b.score - a.score);
     const top = scored.filter((s) => s.score > 0).slice(0, limit);
     if (!top.length) {
-      const lines = [`Nothing matches ${quote(query)}.`];
+      const lines = [`Nothing matches ${quote(query)}${where}.`];
       const roles = words.filter((w) => PURE_ROLE_WORDS.has(w));
       const kinds = [...roleCounts].filter(([role]) => roles.some((w) => w === role || (ROLE_WORDS[role] ?? []).includes(w)));
-      if (kinds.length) lines.push(`The page has ${kinds.map(([role, n]) => `${n} ${role}${n === 1 ? '' : 's'}`).join(', ')}, but none is named or labeled with the other words.`);
-      const unnamed = unnamedControlsInView();
+      if (kinds.length) lines.push(`${scope ? 'The element' : 'The page'} has ${kinds.map(([role, n]) => `${n} ${role}${n === 1 ? '' : 's'}`).join(', ')}, but none is named or labeled with the other words.`);
+      const unnamed = unnamedControlsInView(root);
       if (unnamed.length) lines.push(`Unnamed controls in view (no text or label; CSS pixel centers): ${unnamed.join('; ')}. A screenshot shows what they are; click them by ref.`);
       lines.push('Try other words, read_page, or a CSS selector.');
       return { text: lines.join('\n'), refs: [] };
     }
     const lines = top.map(({ el, role }) => {
-      const desc = role === 'text' || role === 'generic' ? `${el.localName} ${quote(truncate(contentText(el, 160), 120))} [ref=${refFor(el)}]` : describe(el);
+      const desc = role === 'text' || role === 'generic' ? `${el.localName} ${quote(truncate(contentText(el, 160), 120))} [ref=${refFor(el)}]` : describeMatch(el);
       return `- ${desc}${inViewport(el) ? '' : ' (offscreen)'}`;
     });
-    return { text: `Matches for ${quote(query)}:\n${lines.join('\n')}`, refs: top.map(({ el }) => refFor(el)) };
+    return { text: `Matches for ${quote(query)}${where}:\n${lines.join('\n')}`, refs: top.map(({ el }) => refFor(el)) };
   }
 
   // ---------------------------------------------------------------------------
@@ -1105,6 +1157,8 @@
   /** Writes a value and its change badge apart: "89 · ↓40.3%", "↓40.3% · 89". */
   function separateChange(text) {
     if (text.length > 80) return text;
+    // The space can be a thousands separator in a single percentage.
+    if (/^[+\-−]?\d{1,3}(?:\s\d{3})+(?:[.,]\d+)?\s*%$/.test(text)) return text;
     const tight = (c) => c.replace(/([↑↓▲▼△▽⬆⬇])\s+/, '$1').replace(/([<>≤≥~≈+\-−])\s+(?=[\d<>≤≥~≈+\-−])/g, '$1');
     let m = VALUE_THEN_CHANGE.exec(text);
     if (m) return `${m[1]} · ${tight(m[2])}`;
@@ -1609,11 +1663,49 @@
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
+  /** Read anchors without following them. Only create refs for the page of results returned. */
+  function extractLinks({ ref, query, scope = 'all', unique = true, offset = 0, limit = 25 }) {
+    const root = ref != null ? resolveRef(ref) : document.body || document.documentElement;
+    const needle = collapse(query).toLowerCase();
+    const seen = new Set();
+    const links = [];
+    let matched = 0;
+    let nextOffset = null;
+    walk(root, (el) => {
+      if (el.localName !== 'a') return;
+      const href = el.getAttribute('href');
+      if (!href?.trim() || href.length > 8192) return;
+      let url;
+      try {
+        // baseURI accounts for <base> and links in same-origin frames.
+        url = new URL(href, el.baseURI);
+      } catch {
+        return;
+      }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.href.length > 8192) return;
+      const external = url.origin !== location.origin;
+      if ((scope === 'same-origin' && external) || (scope === 'external' && !external)) return;
+      if (unique && seen.has(url.href)) return;
+      const name = nameOf(el, 'link');
+      if (needle && !name.toLowerCase().includes(needle) && !url.href.toLowerCase().includes(needle)) return;
+      if (unique) seen.add(url.href);
+      if (matched++ < offset) return;
+      // Look one match ahead so the last page never suggests an empty follow-up call.
+      if (links.length === limit) {
+        nextOffset = offset + links.length;
+        return STOP_WALK;
+      }
+      links.push({ ref: refFor(el), name: truncate(name, 200), url: url.href });
+    });
+    return { text: JSON.stringify({ links, nextOffset }), refs: links.map((link) => link.ref) };
+  }
+
   function extractText({ ref, region = 'main', links = false, offset = 0, maxChars = 15000, grep, context = 0, near }) {
     const body = document.body || document.documentElement;
     let roots;
     let scope = 'page';
     let skipSide = false;
+    let notices;
     if (ref) {
       roots = [resolveRef(ref)];
       scope = 'element';
@@ -1621,13 +1713,10 @@
       roots = [body];
     } else {
       const main = mainRegion();
-      if (main) {
-        roots = [...openDialogsOutside(main), main];
-        scope = 'main';
-      } else {
-        roots = [body];
-        skipSide = true;
-      }
+      notices = new Set(noticesOutside(main));
+      roots = [...notices, main ?? body];
+      if (main) scope = 'main';
+      else skipSide = true;
     }
     const out = [];
     const tables = new Map();
@@ -1683,10 +1772,10 @@
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       const el = node;
-      if (el !== root && isHidden(el)) return;
+      if (el !== root && (notices?.has(el) || isHidden(el))) return;
       const tag = el.localName;
       const role = el.getAttribute('role') ? roleOf(el) : null;
-      if (skipSide && el !== root && isSideRegion(el, roleOf(el))) {
+      if (skipSide && root === body && el !== root && isSideRegion(el, roleOf(el))) {
         skippedSide++;
         return;
       }
@@ -1705,8 +1794,9 @@
         renderRow(el);
         return;
       }
-      const block = BLOCK_TAGS.has(tag) || role === 'table' || role === 'grid' || role === 'treegrid' || role === 'rowgroup';
+      const block = BLOCK_TAGS.has(tag) || ALERT_ROLES.has(role) || role === 'table' || role === 'grid' || role === 'treegrid' || role === 'rowgroup';
       if (block) newline(/^(p|h[1-6]|table|ul|ol|pre|blockquote|section|article)$/.test(tag) || role === 'grid' || role === 'table' || role === 'treegrid');
+      if (ALERT_ROLES.has(role) && !collapse(el.innerText ?? el.textContent)) line += nameOf(el, role);
       if (/^h[1-6]$/.test(tag)) line += `${'#'.repeat(Number(tag[1]))} `;
       if (tag === 'li') line += el.parentElement?.localName === 'ol' ? `${[...el.parentElement.children].indexOf(el) + 1}. ` : '- ';
       if (tag === 'pre') line += '```\n';
@@ -1928,7 +2018,9 @@
     }
   }
 
-  async function click({ ref, x, y, button = 'left', clickCount = 1, modifiers = [] }) {
+  const direct = (fn) => fn();
+
+  async function click({ ref, x, y, button = 'left', clickCount = 1, modifiers = [] }, send = direct) {
     let el;
     let cx;
     let cy;
@@ -1959,42 +2051,48 @@
     let openUrl = null;
     const wantsNewTab = anchor && /^https?:/i.test(anchor.href) && (anchor.target === '_blank' || flags.ctrlKey || flags.metaKey || btn === 1);
 
-    hoverAt(el, cx, cy);
+    send(() => hoverAt(el, cx, cy));
     for (let i = 1; i <= clickCount; i++) {
-      const down = pointer(el, 'pointerdown', cx, cy, { button: btn, buttons, ...flags });
-      const md = fire(el, MouseEvent, 'mousedown', mouseInit(cx, cy, { button: btn, buttons, detail: i, ...flags }));
-      if (i === 1 && !md.defaultPrevented && !down?.defaultPrevented && isFocusable(el) && typeof el.focus === 'function') {
-        el.focus({ preventScroll: true });
-      } else if (i === 1 && !md.defaultPrevented) {
-        const focusable = el.closest?.('a[href], button, input, select, textarea, [tabindex]');
-        if (focusable && typeof focusable.focus === 'function') focusable.focus({ preventScroll: true });
-      }
-      pointer(el, 'pointerup', cx, cy, { button: btn, buttons: 0, ...flags });
-      fire(el, MouseEvent, 'mouseup', mouseInit(cx, cy, { button: btn, buttons: 0, detail: i, ...flags }));
-      if (btn === 2) {
-        fire(el, MouseEvent, 'contextmenu', mouseInit(cx, cy, { button: 2, buttons: 0, ...flags }));
-        continue;
-      }
-      if (btn === 1) {
-        fire(el, MouseEvent, 'auxclick', mouseInit(cx, cy, { button: 1, buttons: 0, ...flags }));
-        continue;
-      }
-      let intercept = null;
-      if (wantsNewTab) {
-        intercept = (event) => {
-          if (event.__trapClick && !event.defaultPrevented) {
-            event.preventDefault();
-            openUrl = anchor.href;
-          }
-        };
-        window.addEventListener('click', intercept);
-      }
-      const ev = new MouseEvent('click', mouseInit(cx, cy, { button: 0, buttons: 0, detail: i, ...flags }));
-      Object.defineProperty(ev, '__trapClick', { value: true });
-      el.dispatchEvent(ev);
-      if (intercept) window.removeEventListener('click', intercept);
+      send(() => {
+        assertConnected(el);
+        const down = pointer(el, 'pointerdown', cx, cy, { button: btn, buttons, ...flags });
+        const md = fire(el, MouseEvent, 'mousedown', mouseInit(cx, cy, { button: btn, buttons, detail: i, ...flags }));
+        if (i === 1 && !md.defaultPrevented && !down?.defaultPrevented && isFocusable(el) && typeof el.focus === 'function') {
+          el.focus({ preventScroll: true });
+        } else if (i === 1 && !md.defaultPrevented) {
+          const focusable = el.closest?.('a[href], button, input, select, textarea, [tabindex]');
+          if (focusable && typeof focusable.focus === 'function') focusable.focus({ preventScroll: true });
+        }
+        pointer(el, 'pointerup', cx, cy, { button: btn, buttons: 0, ...flags });
+        fire(el, MouseEvent, 'mouseup', mouseInit(cx, cy, { button: btn, buttons: 0, detail: i, ...flags }));
+        if (btn === 2) {
+          fire(el, MouseEvent, 'contextmenu', mouseInit(cx, cy, { button: 2, buttons: 0, ...flags }));
+          return;
+        }
+        if (btn === 1) {
+          fire(el, MouseEvent, 'auxclick', mouseInit(cx, cy, { button: 1, buttons: 0, ...flags }));
+          return;
+        }
+        let intercept = null;
+        if (wantsNewTab) {
+          intercept = (event) => {
+            if (event.__trapClick && !event.defaultPrevented) {
+              event.preventDefault();
+              openUrl = anchor.href;
+            }
+          };
+          window.addEventListener('click', intercept);
+        }
+        const ev = new MouseEvent('click', mouseInit(cx, cy, { button: 0, buttons: 0, detail: i, ...flags }));
+        Object.defineProperty(ev, '__trapClick', { value: true });
+        try {
+          el.dispatchEvent(ev);
+        } finally {
+          if (intercept) window.removeEventListener('click', intercept);
+        }
+      });
     }
-    if (clickCount === 2 && btn === 0) fire(el, MouseEvent, 'dblclick', mouseInit(cx, cy, { button: 0, detail: 2, ...flags }));
+    if (clickCount === 2 && btn === 0) send(() => fire(el, MouseEvent, 'dblclick', mouseInit(cx, cy, { button: 0, detail: 2, ...flags })));
     await sleep(40);
     await frame();
     const changes = stateChanges(before, el);
@@ -2039,7 +2137,7 @@
     }
   }
 
-  async function hover({ ref, x, y }) {
+  async function hover({ ref, x, y }, send) {
     let el;
     let cx;
     let cy;
@@ -2054,7 +2152,7 @@
       el = elementFromPointDeep(cx, cy);
       if (!el) throw new AgentError(`No element at (${cx}, ${cy}).`);
     }
-    hoverAt(el, cx, cy);
+    send(() => hoverAt(el, cx, cy));
     await sleep(60);
     return { text: `Hovering over ${describeSafe(el)}. Note: CSS-only :hover styles do not react to synthetic events.` };
   }
@@ -2070,21 +2168,51 @@
       while (root.parentElement?.isContentEditable) root = root.parentElement;
       return root;
     }
-    const inner = el.querySelector?.('input:not([type=hidden]), textarea, [contenteditable=""], [contenteditable="true"]');
-    if (inner) return editableTarget(inner);
-    const sr = shadowOf(el);
-    const deep = sr?.querySelector('input:not([type=hidden]), textarea, [contenteditable=""], [contenteditable="true"]');
-    if (deep) return editableTarget(deep);
-    return null;
+    const selector = 'input:not([type=hidden]), textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+    const inner = el.querySelector?.(selector) || shadowOf(el)?.querySelector(selector);
+    return inner ? editableTarget(inner) : null;
+  }
+
+  // :disabled also covers controls inside disabled fieldsets and options in disabled groups.
+  function isDisabled(el) {
+    const group = el.localName === 'option' ? el.parentElement : null;
+    return el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true' ||
+      (group?.localName === 'optgroup' && (group.disabled || group.getAttribute('aria-disabled') === 'true'));
+  }
+
+  function assertConnected(el) {
+    if (!el.isConnected) throw new AgentError('The control was removed from the page. Read the page again to check it.');
   }
 
   function assertWritable(el) {
+    assertConnected(el);
     if (isSensitive(el)) {
-      throw new AgentError('This is a password or payment field. Trap in Chrome does not enter secrets; ask the user to fill it in.');
+      throw new AgentError('This is a password, payment or one-time code field. Ask the user to fill it in.');
     }
     if (el.localName === 'input' && inputType(el) === 'file') throw new AgentError('File inputs are not supported.');
-    if (el.disabled) throw new AgentError(`${describe(el)} is disabled.`);
-    if (el.readOnly) throw new AgentError(`${describe(el)} is read-only.`);
+    if (isDisabled(el)) throw new AgentError('This control is disabled.');
+    if (el.readOnly || el.getAttribute('aria-readonly') === 'true') throw new AgentError('This control is read-only.');
+  }
+
+  function assertFocusedWritable(el) {
+    assertWritable(el);
+    if (deepActiveElement() !== el) throw new AgentError('The field could not keep focus. Read the page and try again.');
+  }
+
+  // Focus handlers can redirect editing, disable a control or change its type.
+  function focusWritable(el) {
+    const type = inputType(el);
+    el.focus({ preventScroll: true });
+    assertFocusedWritable(el);
+    if (inputType(el) !== type) throw new AgentError('The field type changed on focus. Read the page and try again.');
+  }
+
+  // Try the browser's number, date, range, etc. conversion away from the live field.
+  // An invalid assignment can silently clear the value or clamp it to a different number.
+  function checkInputFormat(el, value) {
+    const probe = el.cloneNode(false);
+    probe.value = value;
+    if (probe.value !== value) throw new AgentError(`Invalid value for a ${inputType(el)} input. Check the format and range.`);
   }
 
   function nativeSetValue(el, value) {
@@ -2104,6 +2232,16 @@
 
   function fireChange(el) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  async function commitValue(el, expected, synthetic = true) {
+    // Native edits already produce change on commit (typically blur). A second
+    // synthetic change would run validation or save handlers twice.
+    if (synthetic) fireChange(el);
+    // Let the page apply updates queued by input and change handlers before checking.
+    await Promise.resolve();
+    assertConnected(el);
+    if (el.value !== expected) throw new AgentError('The field did not keep the requested value. Read the page to check it.');
   }
 
   function selectAllIn(el) {
@@ -2150,55 +2288,79 @@
 
   async function setText(el, text, mode) {
     assertWritable(el);
-    el.focus({ preventScroll: true });
+    if (!isEditable(el)) throw new AgentError('This is not a text field. Use fill_form for other form controls.');
+    focusWritable(el);
     const isField = el.localName === 'input' || el.localName === 'textarea';
-    const before = isField ? el.value : el.textContent;
+    const before = isField ? el.value : el.innerText ?? el.textContent;
+    if (mode === 'append' && text === '') return before;
+    const expected = mode === 'replace' ? text : before + text;
+    const normalized = el.localName === 'input' ? expected.replace(/[\r\n]+/g, '') : expected.replace(/\r\n?/g, '\n');
+    if (isField && el.maxLength >= 0 && normalized.length > el.maxLength) {
+      throw new AgentError(`This field accepts at most ${el.maxLength} characters.`);
+    }
+    if (el.localName === 'input' && inputType(el) === 'number') checkInputFormat(el, normalized);
     if (mode === 'replace') selectAllIn(el);
     else caretToEnd(el);
-    const expected = mode === 'replace' ? text : before + text;
-    let ok = execInsert(el, text);
-    if (isField) {
-      const normalizedExpected = el.localName === 'input' ? expected.replace(/[\r\n]+/g, '') : expected;
-      if (!ok || el.value !== normalizedExpected) {
-        nativeSetValue(el, normalizedExpected);
-        fireInput(el, text);
-        ok = true;
-      }
-      fireChange(el);
-    } else if (!ok) {
-      if (mode === 'replace') el.textContent = text;
-      else el.append(document.createTextNode(text));
+    // execCommand edits the document's current selection, even if a handler moved it.
+    assertFocusedWritable(el);
+    if (!isEditable(el)) throw new AgentError('The field stopped accepting text.');
+    const ok = execInsert(el, text);
+    // Inputs without a selection API can insert at the wrong offset. Otherwise
+    // respect a successful edit even if the page subsequently rejected the value.
+    const fallback = !ok || (isField && el.selectionStart === null && el.value !== normalized);
+    if (fallback) {
+      assertFocusedWritable(el);
+      if (!isEditable(el)) throw new AgentError('The field stopped accepting text.');
+      if (isField) nativeSetValue(el, normalized);
+      else if (mode === 'replace') el.textContent = normalized;
+      else el.append(el.ownerDocument.createTextNode(text));
       fireInput(el, text);
     }
-    return isField ? el.value : el.textContent;
+    if (isField) {
+      await commitValue(el, normalized, fallback);
+      return el.value;
+    }
+    await Promise.resolve();
+    assertConnected(el);
+    // Rich editors may store line breaks as <br> or blocks instead of text nodes.
+    if (el.textContent !== normalized && collapse(el.innerText ?? el.textContent) !== collapse(normalized)) {
+      throw new AgentError('The editor did not keep the requested text. Read the page to check it.');
+    }
+    return el.innerText ?? el.textContent;
   }
 
-  async function typeText({ ref, text, mode = 'replace', submit = false }) {
+  async function typeText({ ref, text, mode = 'replace', submit = false }, send) {
+    const stopSeq = indicator.stopSeq;
     const start = ref ? resolveRef(ref) : deepActiveElement();
     if (!start || start === document.body) throw new AgentError('No element is focused. Pass the ref of the field to type into.');
     const el = editableTarget(start);
     if (!el) throw new AgentError(`${describe(start)} is not a text field. Use read_page to find an input or editable area.`);
     await ensureInView(el);
-    const value = await setText(el, String(text), mode);
+    if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
+    const value = await send(() => setText(el, String(text), mode));
     let extra = '';
     if (submit) {
-      const r = await pressKeys({ keys: 'Enter' });
+      if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
+      assertWritable(el);
+      if (deepActiveElement() !== el) throw new AgentError('The field lost focus after typing. Enter was not pressed.');
+      const r = await pressKeys({ keys: 'Enter' }, send);
       extra = ` ${r.text}`;
     }
     const shown = isSensitive(el) ? '' : ` Value is now ${quote(truncate(value, 200))}.`;
     return { text: `Typed into ${describe(el)}.${shown}${extra}` };
   }
 
-  function matchOption(select, wanted) {
-    const w = String(wanted).trim().toLowerCase();
-    const options = [...select.options];
-    return (
-      options.find((o) => o.value === String(wanted)) ||
-      options.find((o) => collapse(o.label || o.text).toLowerCase() === w) ||
-      options.find((o) => o.value.toLowerCase() === w) ||
-      options.find((o) => collapse(o.label || o.text).toLowerCase().startsWith(w)) ||
-      null
-    );
+  function matchOption(options, wanted) {
+    const w = collapse(wanted).toLowerCase();
+    const label = (o) => collapse(o.label || o.text).toLowerCase();
+    const unique = (matches) => {
+      if (matches.length > 1) throw new AgentError('Several options match. Use a unique option value or full label.');
+      return matches[0];
+    };
+    return unique(options.filter((o) => o.value === String(wanted))) ||
+      unique(options.filter((o) => label(o) === w)) ||
+      unique(options.filter((o) => o.value.toLowerCase() === w)) ||
+      (w && unique(options.filter((o) => label(o).startsWith(w))));
   }
 
   function toBool(value) {
@@ -2206,7 +2368,7 @@
     const v = String(value).trim().toLowerCase();
     if (['true', 'yes', 'on', '1', 'checked'].includes(v)) return true;
     if (['false', 'no', 'off', '0', 'unchecked'].includes(v)) return false;
-    throw new AgentError(`Expected true or false, got ${quote(String(value))}.`);
+    throw new AgentError('Expected true or false.');
   }
 
   function synthClick(el) {
@@ -2216,46 +2378,65 @@
     el.dispatchEvent(new MouseEvent('click', mouseInit(x, y, { button: 0, buttons: 0, detail: 1 })));
   }
 
-  async function setControl(el, value) {
+  async function setControl(el, value, stopSeq, send) {
+    if (el.localName === 'label' && el.control) el = el.control;
     assertActionable(el);
+    assertWritable(el);
     const role = roleOf(el);
     if (el.localName === 'select') {
-      if (el.disabled) throw new AgentError(`${describe(el)} is disabled.`);
       const wanted = Array.isArray(value) ? value : [value];
-      if (!el.multiple && wanted.length > 1) throw new AgentError(`${describe(el)} accepts one option.`);
-      const picked = wanted.map((w) => {
-        const o = matchOption(el, w);
-        if (!o) {
-          const names = [...el.options].slice(0, 30).map((op) => quote(collapse(op.label || op.text))).join(', ');
-          throw new AgentError(`No option ${quote(String(w))} in ${describe(el)}. Options: ${names}`);
-        }
-        return o;
-      });
-      el.focus({ preventScroll: true });
-      for (const o of el.options) o.selected = picked.includes(o);
+      // Resolve against the live options after focus, before mutating any selection.
+      focusWritable(el);
+      if (!el.multiple && wanted.length !== 1) throw new AgentError('This select accepts one option.');
+      const options = [...el.options];
+      const picked = new Map(wanted.map((w) => {
+        const o = matchOption(options, w);
+        if (!o) throw new AgentError(`No matching option in ${describe(el)}. Use an option value or label.`);
+        assertWritable(o);
+        return [o, o.value];
+      }));
+      if (el.multiple && options.some((o) => o.selected && !picked.has(o) && isDisabled(o))) {
+        throw new AgentError('Cannot deselect a disabled option.');
+      }
+      for (const o of options) o.selected = picked.has(o);
       fireInput(el, null, 'insertReplacementText');
       fireChange(el);
-      return `${describe(el)}`;
+      await Promise.resolve();
+      assertConnected(el);
+      if (el.selectedOptions.length !== picked.size || [...el.selectedOptions].some((o) => picked.get(o) !== o.value)) {
+        throw new AgentError('The select did not keep the requested options. Read the page to check it.');
+      }
+      return describe(el);
     }
+    if (Array.isArray(value)) throw new AgentError('Only a multi-select can accept a list of values.');
     const checkLike = (el.localName === 'input' && ['checkbox', 'radio'].includes(inputType(el))) || ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role);
     if (checkLike) {
-      const want = toBool(value);
-      const current = checkedState(el) === 'checked';
+      const want = toBool(value) ? 'checked' : 'unchecked';
+      const current = checkedState(el);
+      if (!current) throw new AgentError('Cannot determine whether this control is checked. Inspect it before using click.');
       if (want !== current) {
-        if (!want && (inputType(el) === 'radio' || role === 'radio')) throw new AgentError('A radio button cannot be unchecked directly; select another option instead.');
+        if (want === 'unchecked' && (inputType(el) === 'radio' || role === 'radio' || role === 'menuitemradio')) {
+          throw new AgentError('A radio button cannot be unchecked directly. Select another radio button instead.');
+        }
         await ensureInView(el);
-        synthClick(el);
-        await sleep(20);
+        if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
+        assertWritable(el);
+        if (checkedState(el) === current) {
+          send(() => synthClick(el));
+          await sleep(20);
+          assertConnected(el);
+        }
+        if (checkedState(el) !== want) throw new AgentError(`The control did not become ${want}. Read the page to check it.`);
       }
       return describe(el);
     }
     if (el.localName === 'input' && VALUE_INPUT_TYPES.has(inputType(el))) {
-      assertWritable(el);
-      el.focus({ preventScroll: true });
-      nativeSetValue(el, String(value));
-      fireInput(el, String(value), 'insertReplacementText');
-      fireChange(el);
-      if (el.value !== String(value)) throw new AgentError(`${describe(el)} rejected ${quote(String(value))}. Check the expected format.`);
+      const text = String(value);
+      focusWritable(el);
+      checkInputFormat(el, text);
+      nativeSetValue(el, text);
+      fireInput(el, text, 'insertReplacementText');
+      await commitValue(el, text);
       return describe(el);
     }
     const target = editableTarget(el);
@@ -2264,12 +2445,14 @@
     return describe(target);
   }
 
-  async function fill({ fields }) {
+  async function fill({ fields }, send) {
     const done = [];
+    const stopSeq = indicator.stopSeq;
     for (const field of fields) {
-      const el = resolveRef(field.ref);
       try {
-        done.push(`- ${await setControl(el, field.value)}`);
+        if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
+        const el = resolveRef(field.ref);
+        done.push(`- ${await send(() => setControl(el, field.value, stopSeq, send))}`);
       } catch (err) {
         const msg = err instanceof AgentError ? err.message : String(err);
         throw new AgentError(`${done.length ? `Filled ${done.length} field(s):\n${done.join('\n')}\nThen failed on ${field.ref}: ` : `Failed on ${field.ref}: `}${msg}`);
@@ -2293,13 +2476,13 @@
   for (let i = 1; i <= 12; i++) KEYS[`f${i}`] = [`F${i}`, `F${i}`, 111 + i];
   const MODS = { control: 'ctrlKey', ctrl: 'ctrlKey', shift: 'shiftKey', alt: 'altKey', option: 'altKey', meta: 'metaKey', cmd: 'metaKey', command: 'metaKey', super: 'metaKey' };
 
-  /** Parses "Control+Shift+A Enter" into a list of { key, code, keyCode, mods, char }. */
+  /** Parses "Control+Shift+A Enter" into a list of { key, code, keyCode, mods, char, printable }. */
   function parseKeys(spec) {
     const presses = [];
     const tokens = String(spec).trim().split(/\s+/).filter(Boolean);
     if (!tokens.length) throw new AgentError('keys is empty.');
     for (const token of tokens) {
-      const parts = token.split('+');
+      const parts = token === '+' ? ['+'] : token.split('+');
       // "Control++" means Control and the plus key.
       if (token.endsWith('++')) {
         parts.splice(parts.length - 2, 2, '+');
@@ -2309,15 +2492,16 @@
       for (let i = 0; i < parts.length; i++) {
         const p = parts[i];
         const lower = p.toLowerCase();
-        if (i < parts.length - 1 && MODS[lower]) {
+        if (i < parts.length - 1) {
+          if (!Object.hasOwn(MODS, lower)) throw new AgentError(`Unknown key modifier "${p}". Separate consecutive keys with spaces.`);
           mods[MODS[lower]] = true;
           continue;
         }
-        if (i === parts.length - 1 && MODS[lower] && parts.length === 1) {
+        if (parts.length === 1 && Object.hasOwn(MODS, lower)) {
           main = { key: p[0].toUpperCase() + p.slice(1).toLowerCase(), code: `${p[0].toUpperCase()}${p.slice(1).toLowerCase()}Left`, keyCode: { ctrlKey: 17, shiftKey: 16, altKey: 18, metaKey: 91 }[MODS[lower]], char: null };
           continue;
         }
-        if (KEYS[lower]) {
+        if (Object.hasOwn(KEYS, lower)) {
           const [key, code, keyCode] = KEYS[lower];
           main = { key, code, keyCode, char: key === ' ' ? ' ' : null };
         } else if ([...p].length === 1) {
@@ -2336,7 +2520,8 @@
         }
       }
       if (!main) throw new AgentError(`No key in "${token}".`);
-      presses.push({ ...main, mods });
+      const printable = main.char !== null && !mods.ctrlKey && !mods.metaKey && !mods.altKey;
+      presses.push({ ...main, mods, printable });
     }
     return presses;
   }
@@ -2351,10 +2536,13 @@
   function tabbables(doc = document) {
     const list = [];
     walk(doc.body || doc.documentElement, (el) => {
-      if (isFocusable(el) && el.getAttribute('tabindex') !== '-1' && !el.disabled) list.push(el);
+      if (el.inert) return false;
+      if (isFocusable(el) && Number(el.getAttribute('tabindex')) >= 0 && !el.matches(':disabled')) list.push(el);
       return true;
     });
-    return list;
+    // Positive tab indices come first. Preserve document order within the same rank.
+    const rank = (el) => el.tabIndex > 0 ? el.tabIndex : Infinity;
+    return list.sort((a, b) => rank(a) - rank(b));
   }
 
   function defaultButtonOf(form) {
@@ -2367,22 +2555,125 @@
     t.scrollBy({ top: dy, behavior: 'instant' });
   }
 
-  async function pressOne(press, target) {
-    const { mods } = press;
+  const SELECT_KEYS = new Set(['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End']);
+
+  async function selectByKey(select, key) {
+    const { options, selectedIndex } = select;
+    const step = ['ArrowUp', 'ArrowLeft', 'End'].includes(key) ? -1 : 1;
+    const fromEdge = key === 'Home' || key === 'End' || selectedIndex < 0;
+    const start = fromEdge ? (step > 0 ? 0 : options.length - 1) : selectedIndex + step;
+    for (let i = start; i >= 0 && i < options.length; i += step) {
+      const option = options[i];
+      if (isDisabled(option) || option.hidden || option.parentElement?.hidden) continue;
+      if (i === selectedIndex) break;
+      const label = truncate(option.label || option.text, 100);
+      select.selectedIndex = i;
+      fireInput(select, null, 'insertReplacementText');
+      fireChange(select);
+      await Promise.resolve();
+      assertConnected(select);
+      if (select.options[select.selectedIndex] !== option) {
+        throw new AgentError('The select did not keep the requested option. Read the page to check it.');
+      }
+      return isSensitive(select) ? 'selection changed' : `selected ${quote(label)}`;
+    }
+    return 'selection unchanged';
+  }
+
+  function checkKeyTarget(target, { key, printable }) {
+    if (key === 'Enter' || key === ' ') {
+      assertActionable(target);
+      if (isDisabled(target)) throw new AgentError('This control is disabled.');
+    }
+    const edit = printable || key === 'Backspace' || key === 'Delete';
+    const lineBreak = key === 'Enter' && (target.localName === 'textarea' || target.isContentEditable);
+    const choose = target.localName === 'select' && (printable || SELECT_KEYS.has(key));
+    if (lineBreak || choose || (edit && isEditable(target)) || ((edit || key === 'Enter') && isSensitive(target))) {
+      assertWritable(target);
+    }
+  }
+
+  function dialogForEscape(target) {
+    for (let el = target; el; el = el.assignedSlot || parentOf(el)) {
+      if (el.localName === 'dialog' && el.open) return el;
+    }
+    // DOM order does not tell us which modal is on top.
+    const modals = target.ownerDocument.querySelectorAll('dialog[open]:modal');
+    return modals.length === 1 ? modals[0] : null;
+  }
+
+  function requestEscapeClose(dialog) {
+    // requestClose() ignores closedby. Only modals accept Escape by default.
+    const mode = dialog.closedBy ?? dialog.getAttribute('closedby')?.toLowerCase();
+    if (mode === 'none' || (mode !== 'any' && mode !== 'closerequest' && !dialog.matches(':modal'))) return;
+    if (typeof dialog.requestClose === 'function') {
+      dialog.requestClose();
+    } else {
+      const cancel = new Event('cancel', { cancelable: true });
+      dialog.dispatchEvent(cancel);
+      if (!cancel.defaultPrevented && dialog.isConnected && dialog.open) dialog.close();
+    }
+  }
+
+  async function pressOne(press, target, send) {
+    const { mods, printable } = press;
+    checkKeyTarget(target, press);
+    // A keydown handler may close one dialog and open another. Only act on the original.
+    const dialog = press.key === 'Escape' && !mods.ctrlKey && !mods.metaKey && !mods.altKey && dialogForEscape(target);
     const init = { key: press.key, code: press.code, keyCode: press.keyCode, which: press.keyCode, bubbles: true, cancelable: true, composed: true, ...mods };
     const down = new KeyboardEvent('keydown', init);
     target.dispatchEvent(down);
     let prevented = down.defaultPrevented;
-    const printable = press.char && !mods.ctrlKey && !mods.metaKey && !mods.altKey;
-    if (printable && !prevented) {
+    // Page handlers can move focus or change the field type. execCommand edits the
+    // document's current selection, so never run the old target's default on a new one.
+    const focused = () => deepActiveElement() || document.body;
+    if (printable && !prevented && focused() === target) {
+      checkKeyTarget(target, press);
       const kp = new KeyboardEvent('keypress', { ...init, charCode: press.char.charCodeAt(0) });
       target.dispatchEvent(kp);
       prevented = kp.defaultPrevented;
     }
     let effect = '';
-    if (!prevented) effect = await defaultAction(press, target);
-    target.dispatchEvent(new KeyboardEvent('keyup', init));
+    if (!prevented && focused() === target) {
+      checkKeyTarget(target, press);
+      if (dialog) {
+        if (dialog.isConnected && dialog.open && dialogForEscape(target) === dialog) requestEscapeClose(dialog);
+      } else {
+        effect = await defaultAction(press, target);
+      }
+    }
+    send(() => focused()?.dispatchEvent(new KeyboardEvent('keyup', init)));
+    if (dialog) {
+      await Promise.resolve();
+      if (!dialog.isConnected) return 'the page removed the dialog';
+      return dialog.open ? 'the dialog stayed open' : 'closed a dialog';
+    }
     return effect;
+  }
+
+  // A failed execCommand can still run page handlers. Recheck focus before
+  // replacing the selection directly on a text field.
+  function fallbackKeyEdit(target, { key, char }) {
+    if (target.localName !== 'input' && target.localName !== 'textarea') return;
+    assertFocusedWritable(target);
+    if (!isEditable(target)) throw new AgentError('The field type changed. Read the page and try again.');
+    const value = target.value;
+    let start = target.selectionStart ?? value.length;
+    let end = target.selectionEnd ?? value.length;
+    if (start === end && !char) {
+      if (key === 'Backspace') start = Math.max(0, start - 1);
+      else end = Math.min(value.length, end + 1);
+      if (start === end) return;
+    }
+    const next = value.slice(0, start) + (char ?? '') + value.slice(end);
+    if (char && target.maxLength >= 0 && next.length > target.maxLength) {
+      throw new AgentError(`This field accepts at most ${target.maxLength} characters.`);
+    }
+    if (target.localName === 'input' && inputType(target) === 'number') checkInputFormat(target, next);
+    nativeSetValue(target, next);
+    const caret = start + (char?.length ?? 0);
+    if (target.selectionStart != null) target.setSelectionRange(caret, caret);
+    fireInput(target, char, char ? 'insertText' : key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward');
   }
 
   async function defaultAction(press, target) {
@@ -2394,17 +2685,10 @@
       else document.execCommand('selectAll');
       return 'selected all';
     }
-    if (accel) return '';
-    if (press.char && !mods.altKey && key !== ' ') {
-      if (editable) {
-        if (isSensitive(target)) throw new AgentError('Typing into password or payment fields is not allowed.');
-        if (!execInsert(target, press.char)) {
-          if (target.localName === 'input' || target.localName === 'textarea') {
-            nativeSetValue(target, target.value + press.char);
-            fireInput(target, press.char);
-          }
-        }
-      }
+    if (accel || mods.altKey) return '';
+    if (target.localName === 'select' && !target.multiple && SELECT_KEYS.has(key)) return selectByKey(target, key);
+    if (press.printable && editable) {
+      if (!execInsert(target, press.char)) fallbackKeyEdit(target, press);
       return '';
     }
     switch (key) {
@@ -2417,7 +2701,7 @@
           const form = target.form;
           const btn = defaultButtonOf(form);
           if (btn) {
-            if (btn.disabled) return 'the submit button is disabled';
+            if (isDisabled(btn)) return 'the submit button is disabled';
             synthClick(btn);
           } else if (typeof form.requestSubmit === 'function') {
             form.requestSubmit();
@@ -2433,10 +2717,6 @@
         return '';
       }
       case ' ': {
-        if (editable) {
-          execInsert(target, ' ');
-          return '';
-        }
         if (['button', 'summary'].includes(target.localName) || (target.localName === 'input' && ['checkbox', 'radio', 'button', 'submit'].includes(inputType(target))) || ['button', 'checkbox', 'switch', 'radio', 'menuitem', 'tab'].includes(roleOf(target))) {
           synthClick(target);
           return `activated ${describe(target)}`;
@@ -2450,35 +2730,15 @@
         const idx = list.indexOf(target);
         const next = mods.shiftKey ? list[(idx <= 0 ? list.length : idx) - 1] : list[(idx + 1) % list.length];
         next.focus();
-        return `focus moved to ${describe(next)}`;
+        const focused = deepActiveElement();
+        return focused && focused !== target ? `focus moved to ${describe(focused)}` : 'focus unchanged';
       }
       case 'Backspace':
       case 'Delete':
-        if (editable) {
-          if (isSensitive(target)) throw new AgentError('Editing password or payment fields is not allowed.');
-          if (!target.ownerDocument.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete') && 'value' in target) {
-            const v = target.value;
-            const s = target.selectionStart ?? v.length;
-            const e = target.selectionEnd ?? v.length;
-            const [a, b] = s !== e ? [s, e] : key === 'Backspace' ? [Math.max(0, s - 1), s] : [s, Math.min(v.length, s + 1)];
-            nativeSetValue(target, v.slice(0, a) + v.slice(b));
-            target.setSelectionRange?.(a, a);
-            fireInput(target, null, key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward');
-          }
-        }
+        if (editable && !target.ownerDocument.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete')) fallbackKeyEdit(target, press);
         return '';
       case 'ArrowDown':
       case 'ArrowUp':
-        if (target.localName === 'select' && !target.multiple) {
-          const delta = key === 'ArrowDown' ? 1 : -1;
-          const i = Math.min(Math.max(0, target.selectedIndex + delta), target.options.length - 1);
-          if (i !== target.selectedIndex) {
-            target.selectedIndex = i;
-            fireInput(target, null);
-            fireChange(target);
-          }
-          return `selected ${quote(target.options[i]?.text ?? '')}`;
-        }
         if (!editable) scrollStep(null, key === 'ArrowDown' ? 40 : -40);
         return '';
       case 'ArrowLeft':
@@ -2508,34 +2768,31 @@
           return 'scrolled';
         }
         return '';
-      case 'Escape': {
-        const dialog = [...document.querySelectorAll('dialog[open]')].pop();
-        if (dialog) {
-          const cancel = new Event('cancel', { cancelable: true });
-          dialog.dispatchEvent(cancel);
-          if (!cancel.defaultPrevented) dialog.close();
-          return 'closed a dialog';
-        }
-        return '';
-      }
       default:
         return '';
     }
   }
 
-  async function pressKeys({ keys, ref, repeat = 1 }) {
+  async function pressKeys({ keys, ref, repeat = 1 }, send) {
+    const stopSeq = indicator.stopSeq;
     const presses = parseKeys(keys);
     if (ref) {
       const el = resolveRef(ref);
       await ensureInView(el);
-      const focusTarget = editableTarget(el) || el;
-      if (typeof focusTarget.focus === 'function') focusTarget.focus({ preventScroll: true });
+      if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
+      const focusTarget = isFocusable(el) || el.hasAttribute('tabindex') ? el : editableTarget(el) || el;
+      checkKeyTarget(focusTarget, presses[0]);
+      send(() => focusTarget.focus?.({ preventScroll: true }));
+      if (deepActiveElement() !== focusTarget) {
+        throw new AgentError('Could not focus the requested element. Use find or read_page to choose a focusable control.');
+      }
     }
     const effects = [];
     for (let r = 0; r < repeat; r++) {
       for (const press of presses) {
+        if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
         const target = deepActiveElement() || document.body;
-        const effect = await pressOne(press, target);
+        const effect = await send(() => pressOne(press, target, send));
         if (effect) effects.push(effect);
       }
     }
@@ -2703,18 +2960,6 @@
     return r.width > 0 || r.height > 0;
   }
 
-  function inViewportNow(el) {
-    return visibleNow(el) && inViewport(el);
-  }
-
-  function commonAncestor(els) {
-    let a = els[0] ?? null;
-    for (const el of els.slice(1)) {
-      while (a && !a.contains(el)) a = a.parentElement;
-    }
-    return a;
-  }
-
   /**
    * Waits for a condition. text and textGone apply inside ref or selector when given, never to
    * the same text elsewhere. state: visible (rendered, may be offscreen), inViewport or hidden.
@@ -2722,14 +2967,6 @@
    * it for that long.
    */
   async function waitFor({ text, textGone, selector, ref, state, minCount, stableMs = 0, timeout = 10 }) {
-    const ids = new WeakMap();
-    let nextId = 0;
-    // Replacing a match with a new element of the same length still counts as a change.
-    const idOf = (el) => {
-      let id = ids.get(el);
-      if (!id) ids.set(el, (id = ++nextId));
-      return id;
-    };
     const limit = Math.min(Math.max(Number(timeout) || 10, 0.5), 60) * 1000;
     const quiet = Math.min(Math.max(Number(stableMs) || 0, 0), 10000);
     const need = Math.max(1, Math.min(1000, Math.floor(Number(minCount) || 1)));
@@ -2749,47 +2986,39 @@
         if (!(mode === 'hidden' || (gone && !want)) || /another page|no page id|not a ref|empty/.test(err.message)) throw err;
       }
     }
-    if (selector) deepQueryAll(selector); // reports an invalid selector right away
+    // A live scope validates the selector on the first poll. Avoid scanning the page twice.
+    if (selector && ref && !refEl) deepQueryAll(selector);
     const stateWord = mode === 'inViewport' ? 'in the viewport' : mode;
     const scopeName = selector && ref ? `${quote(selector)} inside ${cleanRef(ref)}` : selector ? quote(selector) : ref ? cleanRef(ref) : 'the page';
-    const stateOk = (el) => (mode === 'inViewport' ? inViewportNow(el) : visibleNow(el));
 
     const evaluate = () => {
       if (selector) {
         const alive = !ref || Boolean(refEl?.isConnected);
         const matches = alive ? deepQueryAll(selector, refEl ?? document) : [];
         const visible = matches.filter(visibleNow);
-        const candidates = mode === 'hidden' ? visible : matches.filter(stateOk);
-        const withText = want ? candidates.filter((el) => visibleText(el).includes(want)) : candidates;
-        let ok = mode === 'hidden' ? withText.length === 0 : withText.length >= need;
-        if (gone) ok = ok && !visible.some((el) => visibleText(el).includes(gone));
-        const els = mode === 'hidden' ? [] : withText;
-        // Only the matched elements count for stableMs: changes next to them (an animated
-        // sibling, a clock) do not. Many matches are watched through their common ancestor.
-        const watched = els.length ? els : matches;
-        const roots = watched.length > 400 ? [commonAncestor(watched)].filter(Boolean) : watched;
-        return {
-          ok,
-          els,
-          matches,
-          visible,
-          withText,
-          roots,
-          sig: `${matches.length}|${visible.length}|${withText.length}|${watched
-            .slice(0, 60)
-            .map((el) => `${idOf(el)}:${(el.textContent ?? '').length}`)
-            .join(',')}`,
-        };
+        const offscreen = [];
+        let foundGone = false;
+        const els = visible.filter((el) => {
+          const eligible = mode !== 'inViewport' || inViewport(el);
+          if (!eligible) offscreen.push(el);
+          // textGone applies to every rendered match, even outside the viewport.
+          const t = (gone && !foundGone) || (eligible && want) ? visibleText(el) : '';
+          if (gone && t.includes(gone)) foundGone = true;
+          return eligible && (!want || t.includes(want));
+        });
+        const ok = !foundGone && (mode === 'hidden' ? !els.length : els.length >= need);
+        return { ok, els, matches, visible, offscreen, foundGone, roots: mode === 'hidden' ? matches : els };
       }
       if (ref) {
         const alive = Boolean(refEl?.isConnected);
-        const vis = alive && visibleNow(refEl);
-        const t = vis ? visibleText(refEl) : '';
+        const vis = visibleNow(refEl);
+        const inView = mode === 'inViewport' && vis && inViewport(refEl);
+        const t = vis && (want || gone) ? visibleText(refEl) : '';
         let ok = true;
         if (want) ok = ok && t.includes(want);
         if (gone) ok = ok && !t.includes(gone);
-        if (stateGiven || (!want && !gone)) ok = ok && (mode === 'hidden' ? !vis : mode === 'inViewport' ? inViewportNow(refEl) : vis);
-        return { ok, els: alive && mode !== 'hidden' ? [refEl] : [], alive, vis, t, roots: alive ? [refEl] : [], sig: `${alive}|${vis}|${t.length}` };
+        if (stateGiven || (!want && !gone)) ok = ok && (mode === 'hidden' ? !vis : mode === 'inViewport' ? inView : vis);
+        return { ok, els: alive && mode !== 'hidden' ? [refEl] : [], alive, vis, inView, t, roots: alive ? [refEl] : [], sig: `${vis}|${t.length}` };
       }
       const t = bodyText();
       return { ok: (!want || t.includes(want)) && (!gone || !t.includes(gone)), els: [], t, roots: [document.body || document.documentElement], sig: String(t.length) };
@@ -2799,48 +3028,55 @@
     let roots = new Set();
     const watchOptions = { subtree: true, childList: true, characterData: true, attributes: true };
     const observed = new WeakSet();
-    // A mutation counts only when it happens inside a watched element (through shadow hosts too).
-    const insideRoots = (node) => {
-      for (let n = node, depth = 0; n && depth < 400; n = parentOf(n), depth++) if (roots.has(n)) return true;
+    // Ignore mutations next to a match, except when the match itself was removed.
+    const touchesMatch = ({ target, removedNodes }) => {
+      const el = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+      if (el && (isOurs(el) || el.closest?.(HOST_TAG))) return false;
+      for (let n = target, depth = 0; n && depth < 400; n = parentOf(n), depth++) if (roots.has(n)) return true;
+      for (const node of removedNodes ?? []) if (roots.has(node)) return true;
       return false;
     };
     const observer =
       quiet > 0 && typeof MutationObserver === 'function'
         ? new MutationObserver((records) => {
-            for (const record of records) {
-              const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-              if (!target || isOurs(target) || target.closest?.(HOST_TAG)) continue;
-              if (insideRoots(target)) {
-                lastChange = Date.now();
-                return;
-              }
-            }
+            if (roots.size && records.some(touchesMatch)) lastChange = Date.now();
           })
         : null;
-    observer?.observe(document.documentElement, watchOptions);
-    // Elements in shadow trees are not seen from the document: watch those roots directly.
+    // Observe each document or shadow tree once, even for large lists of matches.
     const watchRoots = (list) => {
       roots = new Set(list);
       if (!observer) return;
       for (const root of list) {
-        if (observed.has(root) || root.getRootNode?.() === document) continue;
-        observed.add(root);
-        observer.observe(root, watchOptions);
+        const tree = root.getRootNode?.() ?? root;
+        if (observed.has(tree)) continue;
+        observed.add(tree);
+        observer.observe(tree, watchOptions);
       }
     };
-    let lastOk = null;
-    let lastSig = null;
+    let previous;
+    const poll = quiet ? Math.min(120, Math.max(40, quiet / 3)) : 120;
     try {
       while (true) {
+        if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
         const r = evaluate();
-        watchRoots(r.roots);
-        if (r.ok !== lastOk || r.sig !== lastSig) {
-          lastChange = Date.now();
-          lastOk = r.ok;
-          lastSig = r.sig;
+        // A replacement mutates the parent, outside the watched elements. Compare every
+        // match by identity so even a late row with unchanged text resets the quiet period.
+        if (quiet && r.ok) {
+          const { sig, roots: list } = r;
+          if (!previous || previous.sig !== sig || previous.list.length !== list.length ||
+              list.some((el, i) => el !== previous.list[i])) {
+            watchRoots(list);
+            previous = { sig, list };
+            lastChange = Date.now();
+          }
+        } else if (previous) {
+          previous = undefined;
+          roots.clear();
         }
-        const quietFor = Date.now() - lastChange;
-        if (r.ok && quietFor >= quiet) {
+        const now = Date.now();
+        const remaining = limit - (now - start);
+        const quietFor = now - lastChange;
+        if (r.ok && quietFor >= quiet && remaining >= 0) {
           const parts = [];
           if (selector) {
             if (mode === 'hidden') parts.push(`${scopeName} has no visible match${want ? ` with text ${quote(text)}` : ''}`);
@@ -2856,9 +3092,8 @@
             refs: r.els.slice(0, 20).map(refFor),
           };
         }
-        if (Date.now() - start > limit) throw new AgentError(waitTimeout(r, quietFor));
-        if (indicator.stopSeq !== stopSeq) throw new AgentError('The user paused all agents.');
-        await sleep(quiet ? Math.min(120, Math.max(40, quiet / 3)) : 120);
+        if (remaining <= 0) throw new AgentError(waitTimeout(r, quietFor));
+        await sleep(Math.min(poll, remaining, r.ok ? quiet - quietFor : Infinity));
       }
     } finally {
       observer?.disconnect();
@@ -2866,26 +3101,33 @@
 
     function waitTimeout(r, quietFor) {
       const diag = [];
-      if (r.ok) {
+      const textOffscreen = selector && want && r.els.length < need && r.offscreen.some((el) => visibleText(el).includes(want));
+      if (r.ok && quiet > limit) {
+        diag.push(`stableMs needs ${quiet} ms without changes, longer than the timeout. Increase timeout or lower stableMs.`);
+      } else if (r.ok && quietFor >= quiet) {
+        diag.push('The condition was first confirmed after the deadline.');
+      } else if (r.ok) {
         diag.push(`The condition held, but the content under it changed ${(quietFor / 1000).toFixed(1)} s before the deadline and stableMs needs ${quiet} ms without changes. Narrow the selector or ref, or lower stableMs.`);
       } else if (selector) {
         if (!r.matches.length) {
           diag.push(`${scopeName} matches nothing${ref && !refEl?.isConnected ? ' (the ref element is gone)' : ''}.`);
         } else {
-          const inView = mode === 'inViewport' ? `, ${r.matches.filter(inViewportNow).length} in the viewport` : '';
+          const inView = mode === 'inViewport' ? `, ${r.visible.length - r.offscreen.length} in the viewport` : '';
           diag.push(`${scopeName} matches ${r.matches.length} element${r.matches.length === 1 ? '' : 's'} (${r.visible.length} visible${inView}).`);
-          if (want) diag.push(r.withText.length ? `${r.withText.length} contain ${quote(text)}.` : `None contains ${quote(text)}.`);
+          if (want && r.els.length) diag.push(`${r.els.length}${inView ? ' in the viewport' : ''} contain${r.els.length === 1 ? 's' : ''} ${quote(text)}.`);
+          if (textOffscreen) diag.push(`A match contains ${quote(text)} outside the viewport. Scroll to it.`);
+          else if (want && !r.els.length) diag.push(`None contains ${quote(text)}.`);
           if (need > 1 && mode !== 'hidden') diag.push(`${need} are needed.`);
-          if (gone) {
+          if (r.foundGone) {
             const still = r.visible.filter((el) => visibleText(el).includes(gone)).length;
-            if (still) diag.push(`${still} still contain${still === 1 ? 's' : ''} ${quote(textGone)}.`);
+            diag.push(`${still} still contain${still === 1 ? 's' : ''} ${quote(textGone)}.`);
           }
-          if (mode === 'hidden' && r.withText.length) diag.push(`${r.withText.length} ${r.withText.length === 1 ? 'is' : 'are'} still visible.`);
+          if (mode === 'hidden' && r.els.length) diag.push(`${r.els.length} ${r.els.length === 1 ? 'is' : 'are'} still visible.`);
         }
       } else if (ref) {
         if (!r.alive) diag.push(`${scopeName} is no longer on the page.`);
         else if (!r.vis && mode !== 'hidden') diag.push(`${scopeName} is not visible.`);
-        else if (mode === 'inViewport' && !inViewportNow(refEl)) diag.push(`${scopeName} is outside the viewport; scroll to it.`);
+        else if (mode === 'inViewport' && !r.inView) diag.push(`${scopeName} is outside the viewport. Scroll to it.`);
         else if (mode === 'hidden' && r.vis) diag.push(`${scopeName} is still visible.`);
         if (want && r.alive && !r.t.includes(want)) diag.push(`Its text does not contain ${quote(text)}.`);
         if (gone && r.t.includes(gone)) diag.push(`Its text still contains ${quote(textGone)}.`);
@@ -2896,11 +3138,11 @@
         }
         if (gone && r.t.includes(gone)) diag.push(`${quote(textGone)} is still on the page.`);
       }
-      const inside = selector ? (r.withText?.length ?? 0) > 0 : ref ? (r.t ?? '').includes(want) : true;
-      if ((selector || ref) && want && !inside && bodyText().includes(want)) {
+      const inside = selector ? r.els.length > 0 : ref ? r.t.includes(want) : true;
+      if ((selector || ref) && want && !inside && !textOffscreen && bodyText().includes(want)) {
         diag.push(`${quote(text)} does appear elsewhere on the page, outside ${scopeName}; the wait only counts text inside it.`);
       }
-      return `Timed out after ${Math.round(limit / 1000)} s waiting for ${scopeName === 'the page' ? 'the condition' : scopeName}. ${diag.join(' ')}`.trim();
+      return `Timed out after ${Math.round(limit / 100) / 10} s waiting for ${scopeName === 'the page' ? 'the condition' : scopeName}. ${diag.join(' ')}`.trim();
     }
   }
 
@@ -3123,7 +3365,7 @@
   }
 
   /** Clicks the pagination control whose name is exactly `next`, nearest to the table. */
-  async function tableNext({ selector, ref, index = 0, next, probe = false }) {
+  async function tableNext({ selector, ref, index = 0, next, probe = false }, send) {
     const want = norm(next);
     if (!want) throw new AgentError('pages.next is empty.');
     const table = findTables({ selector, ref })[index] ?? null;
@@ -3146,7 +3388,7 @@
     const disabled = state.disabled || target.classList?.contains('disabled') || Boolean(target.closest('[inert]'));
     if (probe) return { enabled: !disabled, label: state.label };
     if (disabled) return { disabled: true, label: state.label };
-    const r = await click({ ref: refFor(target) });
+    const r = await click({ ref: refFor(target) }, send);
     return { clicked: true, label: state.label, text: r.text, openUrl: r.openUrl ?? null };
   }
 
@@ -3481,6 +3723,7 @@
     snapshot,
     find,
     text: extractText,
+    links: extractLinks,
     click,
     hover,
     type: typeText,
@@ -3497,28 +3740,64 @@
     ping: () => ({ ok: true }),
   };
 
-  async function run(cmd, args = {}) {
+  // A channel belongs to one command. Page messages can only add bounded
+  // display text, never refs, commands or authorization decisions.
+  function inputScope(channel, deadline) {
+    const seq = indicator.stopSeq;
+    const messages = [];
+    let count = 0;
+    function receive(event) {
+      if (typeof event.detail !== 'string') return;
+      if (++count <= 3) messages.push(JSON.stringify(truncate(event.detail.slice(0, 512), 300)));
+    }
+    function send(fn) {
+      if (indicator.stopSeq !== seq) throw new AgentError('The user paused all agents.');
+      if (Date.now() >= deadline) throw new AgentError('The action expired. Check the page before retrying.');
+      if (!channel) return fn();
+      window.addEventListener(channel, receive);
+      try {
+        window.dispatchEvent(new Event(channel + ':start'));
+        // Intentionally do not await. Restore alert before any asynchronous work.
+        return fn();
+      } finally {
+        window.removeEventListener(channel, receive);
+        window.dispatchEvent(new Event(channel + ':end'));
+      }
+    }
+    function note() {
+      if (!count) return '';
+      const more = count > messages.length ? ' (+' + (count - messages.length) + ' more)' : '';
+      return '\nPage alert' + (count === 1 ? '' : 's') + ' acknowledged: ' + messages.join(', ') + more;
+    }
+    return { send, note };
+  }
+
+  async function run(cmd, args = {}, { channel = null, deadline = Infinity } = {}) {
     const fn = COMMANDS[cmd];
     if (!fn) return { error: `Unknown page command ${cmd}` };
+    const input = inputScope(channel, deadline);
     const show = Boolean(args.indicator) && cmd !== 'indicator' && cmd !== 'indicatorState';
     try {
       if (show) {
         indicator.busy++;
         setIndicator({ state: 'busy', client: args.indicator.client, action: describeAction(cmd, args, args.indicator.action || 'Working') });
       }
-      const result = (await fn(args)) ?? {};
+      const result = (await fn(args, input.send)) ?? {};
+      if (channel && typeof result.text === 'string') result.text += input.note();
       // The document tag lets the background tell refs of this page load from others.
       if (typeof result === 'object' && cmd !== 'indicator' && cmd !== 'indicatorState') result.doc = DOC_TAG;
       return result;
     } catch (err) {
-      return { error: err instanceof AgentError ? err.message : `Page error: ${err?.message || err}` };
+      const message = err instanceof AgentError ? err.message : `Page error: ${err?.message || err}`;
+      return { error: message + input.note() };
     } finally {
+      if (channel) window.dispatchEvent(new Event(channel + ':done'));
       if (show) indicator.busy = Math.max(0, indicator.busy - 1);
     }
   }
 
   Object.defineProperty(globalThis, '__trapInChrome', {
-    value: Object.freeze({ run, version: '0.3.0', _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState, compileGrep, directionCue, separateChange, docTag: DOC_TAG } }),
+    value: Object.freeze({ run, version: '0.4.0', _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState, compileGrep, directionCue, separateChange, docTag: DOC_TAG } }),
     configurable: false,
     enumerable: false,
     writable: false,

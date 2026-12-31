@@ -1,7 +1,7 @@
 // Background tools added in 0.3: extract_table, page-specific refs, waits after actions,
 // session end and tab listing details, against a fake browser.
 import assert from 'node:assert/strict';
-import { beforeEach, test } from 'node:test';
+import { after, beforeEach, test } from 'node:test';
 import { createFakeBrowser } from './fake-browser.mjs';
 
 const fake = createFakeBrowser();
@@ -37,6 +37,7 @@ fake.addTab(popup.id, { url: 'https://popup.example/', active: true });
 const privateWin = fake.addWindow({ incognito: true, focused: false });
 fake.addTab(privateWin.id, { url: 'https://private.example/', active: true });
 fake.focus(main.id);
+after(() => activity.hideAll());
 
 beforeEach(async () => {
   paused = false;
@@ -45,6 +46,44 @@ beforeEach(async () => {
   await updateSettings({ siteMode: 'all', tabScope: 'all', allowedSites: [], blockedSites: [] });
   for (const s of Object.values(state.sessions)) s.currentTabId = null;
   fake.log.agent.length = 0;
+});
+
+test('a plain delay or a delay before a condition stops on pause', async () => {
+  const delay = run('wait_for', { seconds: 1 });
+  const beforeRead = run('wait_for', { seconds: 1, text: 'Ready', tabId: report.id });
+  paused = true;
+  await Promise.all([delay, beforeRead].map((pending) => assert.rejects(pending, /paused/)));
+  assert.ok(!fake.log.agent.some((entry) => entry.cmd === 'wait'));
+});
+
+test('a refused tab close reports the error and preserves the session tab', async (t) => {
+  const opened = await run('tab_open', {});
+  const id = Number(/Opened empty tab (\d+)/.exec(opened.text)[1]);
+  const remove = t.mock.method(fake.api.tabs, 'remove', async () => { throw new Error('Browser is busy'); });
+  await assert.rejects(run('tab_close'), /Could not close tab .*Browser is busy/);
+  assert.equal(state.ownerOf(id)?.id, AGENT.id);
+  assert.equal(state.sessions[AGENT.id].currentTabId, id);
+  remove.mock.restore();
+  assert.match((await run('tab_close')).text, /Closed tab/);
+});
+
+test('navigation rechecks tab access after waiting for the new site', async (t) => {
+  await updateSettings({ tabScope: 'agent' });
+  const src = fake.addTab(main.id, { url: 'https://shared.example/' });
+  const args = { tabId: src.id, url: 'https://destination.example/' };
+  state.share(src.id, true);
+  const approve = t.mock.method(sites, 'ensureAllowed', async () => state.share(src.id, false));
+  await assert.rejects(run('navigate', args), /access was revoked/);
+  assert.equal(src.url, 'https://shared.example/');
+  state.share(src.id, true);
+  approve.mock.mockImplementation(async () => { src.url = 'https://elsewhere.example/'; });
+  await assert.rejects(run('navigate', args), /page changed/);
+  assert.equal(src.url, 'https://elsewhere.example/');
+  approve.mock.mockImplementation(async () => { paused = true; });
+  await assert.rejects(run('navigate', args), /paused/);
+  assert.ok(!fake.log.updated.some(({ id }) => id === src.id));
+  state.removeTab(src.id);
+  await fake.api.tabs.remove(src.id);
 });
 
 /** A paginated table: `pages` is a list of row lists; tableNext moves to the next page. */
@@ -192,6 +231,84 @@ test('extract_table at exactly maxRows only probes for more pages and never clic
   data = parse(await run('extract_table', { tabId: report.id, maxRows: 2, pages: { next: 'Next' } }));
   assert.equal(data.complete, true, 'the next button is disabled: nothing more');
   assert.equal(seen.clicks, 0);
+});
+
+test('extract_table counts escaped UTF-8 JSON keys on every row and probes at the byte limit', async () => {
+  const columns = Array.from({ length: 50 }, (_, i) => `${i} ${'界"'.repeat(90)}`);
+  const row = columns.map(() => '0'); // shortest possible JSON values
+  const rows = Array(220).fill(row);
+  const args = { tabId: report.id, pages: { next: 'Next' } };
+  let seen = tablePages([rows, [row]], { columns });
+  const r = await run('extract_table', args);
+  const data = parse(r);
+  assert.equal(data.complete, false);
+  assert.match(data.notes.join(' '), /3 MB output limit/);
+  assert.ok(Buffer.byteLength(r.text) > 2_900_000 && Buffer.byteLength(r.text) <= 3_000_000);
+  assert.equal(data.rows.at(-1)[columns.at(-1)], 0);
+  assert.equal(seen.clicks, 0);
+
+  // A full page ends exactly at the last row that fits. Even the smallest next row cannot fit.
+  fake.log.agent.length = 0;
+  seen = tablePages([rows.slice(0, data.rows.length), [row]], { columns });
+  const full = parse(await run('extract_table', args));
+  assert.equal(full.rows.length, data.rows.length);
+  assert.equal(full.complete, false);
+  assert.match(full.notes.join(' '), /3 MB output limit/);
+  assert.equal(seen.clicks, 0);
+  assert.deepEqual(fake.agentCommands(report.id).filter((c) => c.cmd === 'tableNext').map((c) => c.args.probe), [true]);
+
+  tablePages([rows.slice(0, data.rows.length)], { columns });
+  assert.equal(parse(await run('extract_table', args)).complete, true, 'a disabled next button confirms the last page fits');
+
+  tablePages([rows], { columns });
+  const csv = await run('extract_table', { tabId: report.id, format: 'csv' });
+  assert.match(csv.text, /220 rows × 50 columns from 1 page, complete/);
+});
+
+test('extract_table charges doubled quotes, formula prefixes and UTF-8 bytes in CSV', async () => {
+  const value = '="界界'.repeat(500);
+  const field = `"'${'=""界界'.repeat(500)}"`;
+  const seen = tablePages([Array(350).fill([value, value]), [['more']]], { columns: ['=a,1', 'B'] });
+  const r = await run('extract_table', { tabId: report.id, format: 'csv', pages: { next: 'Next' } });
+  const [summary, note, header, ...rows] = r.text.split('\n');
+  assert.match(summary, /incomplete/);
+  assert.match(note, /3 MB output limit/);
+  assert.equal(header, `"'=a,1",B`);
+  assert.equal(rows.at(-1), `${field},${field}`);
+  assert.ok(Buffer.byteLength(r.text) > 2_900_000 && Buffer.byteLength(r.text) <= 3_000_000);
+  assert.equal(seen.clicks, 0);
+});
+
+test('extract_table keeps long pagination names out of notes while matching the full name', async () => {
+  const next = 'Next '.repeat(20_000).trim();
+  const seen = tablePages([[['A']], [['B']]], { columns: ['Item'] });
+  const r = await run('extract_table', { tabId: report.id, pages: { next, max: 1 } });
+  assert.equal(fake.agentCommands(report.id).find((c) => c.cmd === 'tableNext').args.next, next);
+  assert.match(parse(r).notes[0], /Stopped after pages.max 1; "Next .*…" is still enabled/);
+  assert.ok(Buffer.byteLength(r.text) < 1000);
+  assert.equal(seen.clicks, 0);
+});
+
+test('extract_table keeps earlier keys and pads earlier rows when a later page is wider', async () => {
+  const name = 'x'.repeat(199);
+  tablePages([[['A', 'B', 'C']], [['D', 'E', 'F', 'G']]], { columns: [name, name, 'Column 4'] });
+  const data = parse(await run('extract_table', { tabId: report.id, pages: { next: 'Next' } }));
+  assert.deepEqual(data.columns, [name, `${name} (2)`, 'Column 4', 'Column 4 (2)']);
+  assert.deepEqual(data.rows.map((row) => data.columns.map((col) => row[col])), [['A', 'B', 'C', null], ['D', 'E', 'F', 'G']]);
+  assert.equal(data.complete, true);
+  assert.equal(data.notes, undefined, 'unchanged headers should not produce a warning');
+});
+
+test('extract_table stops before padding earlier rows past the byte limit', async () => {
+  const seen = tablePages([Array(1000).fill(['1']), [Array(200).fill('2')], [['3']]], { columns: ['A'] });
+  const r = await run('extract_table', { tabId: report.id, maxRows: 2000, pages: { next: 'Next' } });
+  const data = parse(r);
+  assert.equal(data.complete, false);
+  assert.match(data.notes.join(' '), /3 MB output limit/);
+  assert.deepEqual(data.columns, ['A']);
+  assert.equal(data.rows.length, 1000);
+  assert.deepEqual(data.rows.at(-1), { A: 1 });
+  assert.equal(seen.clicks, 1);
 });
 
 test('extract_table never calls a short or empty read complete', async () => {

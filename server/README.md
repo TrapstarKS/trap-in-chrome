@@ -14,6 +14,8 @@ Print a ready-to-paste config for your AI app:
 node bin/trap-in-chrome-mcp.js config
 ```
 
+Use `config --json` for the standalone JSON object. For Codex, run `node bin/trap-in-chrome-mcp.js config --format codex` and paste the resulting section into `~/.codex/config.toml`. Both formats use absolute paths.
+
 Claude Code:
 
 ```sh
@@ -48,7 +50,9 @@ trap-in-chrome-mcp revoke ID  Remove a paired browser (--all for every browser)
 trap-in-chrome-mcp config     Print paths and an MCP config snippet
 ```
 
-Environment: `TRAP_IN_CHROME_PORT`, `TRAP_IN_CHROME_HOME`, `TRAP_IN_CHROME_LOG`.
+For scripts, `status --json` prints the bridge mode, hub, browsers and agent sessions. Mode `peer` means a hub was running. Mode `hub` means the command started a temporary hub. Check each browser's `connected` flag. Use `pairings --json` to read the array of saved pairings without starting a bridge. Both reports omit credentials and send logs to standard error.
+
+Configure the server with `TRAP_IN_CHROME_PORT`, `TRAP_IN_CHROME_HOME`, `TRAP_IN_CHROME_LOG` and `TRAP_IN_CHROME_SCREENSHOT_DIR`. Set these in the client separately if needed.
 
 Full documentation is in the [repository](https://github.com/TrapstarKS/trap-in-chrome): setup, tools and security model.
 

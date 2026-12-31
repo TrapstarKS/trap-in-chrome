@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0 (2026-12-31)
+
+Use the 0.4.0 extension and MCP server together. This version keeps the existing access defaults and adds no browser permissions or dependencies.
+
+### Alerts and dialogs
+
+- `click`, `hover`, `type_text`, `fill_form` and `press_key` now acknowledge synchronous native `alert()` calls in the top page and report the messages. Pass `alerts: "manual"` to let the user handle them. Confirmations, prompts and delayed alerts remain manual.
+- Page readers prioritize visible notices outside the main region. Search for an `alert` or `alert dialog` by role. Escape respects the focused HTML dialog, its close policy and canceled close requests.
+- A command queued behind a dialog expires with its original deadline. A removed form control now reports an error instead of a successful navigation. Native text edits no longer send an extra change event before blur.
+
+### Finding and using page content
+
+- New tool [`extract_links`](docs/tools.md#extract_links) lists rendered link names, absolute URLs and refs without visiting the destinations. Filter by element, text or origin, keep duplicates when needed and page through the results.
+- `find` accepts a scope ref and exact accessible names. `tabs_list` paginates filtered results. In `batch`, `$step.1.0` reuses the first ref from step 1 even after intervening steps. Invalid refs fail the step before any field is changed.
+- Table conversion handles Brazilian currency, regional digit grouping and small decimals more precisely. It preserves long identifiers and ambiguous numbers as text. Output limits count serialized UTF-8 bytes and stop pagination when another row cannot fit.
+- Form and keyboard actions detect disabled options, ambiguous labels, canceled edits and unexpected focus changes. Sensitive field protections cover select controls. Waits track changes within the matched elements and report clipping more accurately.
+
+### Browser controls
+
+- Paste a pairing reply into the popup, retry failed connections and pause while editing site access. Settings can filter rules and check how they apply to a URL. Both screens improve keyboard focus, error feedback and narrow layouts.
+- Site rules handle international domains and explicit default ports. Concurrent settings edits preserve other changes. Sharing checks the displayed origin, and pending approvals end on Stop, blocking, session end or disconnect.
+- Pausing interrupts delays and pending captures. Screenshots keep Stop available during cooldown. Coordinate clicks account for pixel rounding, and navigation clears stored screenshot coordinates.
+
+### Local server and testing
+
+- Get Codex TOML with `config --format codex` or use machine-readable [CLI reports](docs/setup.md#output-for-scripts) for configuration, status and saved pairings.
+- Hub recovery keeps explicit browser selections even when a browser disconnects. Read retries stop if the target is ambiguous. The server handles split Unicode, oversized messages and pending replies at shutdown.
+- Expanded unit, integration and browser tests cover the new tools, popup pairing, rule lookup, interrupted actions and restricted access. Firefox smoke tests can save UI screenshots with `--shots`.
+
 ## 0.3.0 (2026-12-19)
 
 Install the 0.3.0 extension and server together: element refs changed format, and the server now adds the tab line below results. Read **Upgrading** below.

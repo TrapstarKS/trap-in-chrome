@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import http from 'node:http';
 import { completeUpgrade } from '../server/src/ws.js';
 import { Bridge } from '../server/src/bridge.js';
 import { checkUpgradePolicy } from '../server/src/hub.js';
 import { PairingCodes } from '../server/src/auth.js';
 import { silentLogger } from '../server/src/log.js';
-import { connectBridge } from '../extension/src/lib/bridge-client.js';
+import { connectBridge, Connection } from '../extension/src/lib/bridge-client.js';
 import { BROWSER_INFO, EXT_ORIGIN, extSocket, fakeBrowser, freePort, rawUpgrade, startHub, tempDir, waitFor } from './helpers.mjs';
 
 const req = (headers, url = '/bridge') => ({ url, headers });
@@ -32,6 +33,20 @@ test('web pages are refused at the HTTP layer', async () => {
   assert.match(await rawUpgrade(port, { headers: { host: 'attacker.test:80' } }), /^HTTP\/1.1 403/);
   assert.match(await rawUpgrade(port, { headers: { Origin: EXT_ORIGIN } }), /^HTTP\/1.1 101/);
   await hub.close();
+});
+
+test('hub shutdown closes pending handshakes and ends browser waits', async (t) => {
+  const { hub, port } = await startHub();
+  t.after(() => hub.close());
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/bridge`);
+  const [hello] = await once(socket, 'message');
+  assert.equal(JSON.parse(hello.data).t, 'hello');
+  const waiting = hub.waitForBrowser(10_000);
+  const closed = once(socket, 'close');
+  await hub.close();
+  assert.equal(await waiting, false);
+  const [event] = await closed;
+  assert.equal(event.code, 1001);
 });
 
 test('pairing with a code, then reconnecting with mutual authentication', async () => {
@@ -154,6 +169,22 @@ test('revoking a pairing disconnects the browser and notifies it', async () => {
   await hub.close();
 });
 
+test('a disconnect before the extension is ready discards queued actions but keeps revocation', () => {
+  const socket = { readyState: WebSocket.OPEN };
+  const conn = new Connection(socket, {});
+  const received = [];
+  socket.onmessage({ data: JSON.stringify({ t: 'req', id: 'one', method: 'tool', params: { name: 'click' } }) });
+  socket.onmessage({ data: JSON.stringify({ t: 'note', name: 'revoked' }) });
+  socket.readyState = WebSocket.CLOSED;
+  socket.onclose({ code: 4001, reason: 'pairing revoked' });
+  conn.start({
+    onRequest: (_method, params) => received.push(params.name),
+    onNote: (name) => received.push(name),
+    onClose: (code) => received.push(code),
+  });
+  assert.deepEqual(received, ['revoked', 4001]);
+});
+
 test('the extension can unpair itself', async () => {
   const { hub, port, store } = await startHub();
   const { code } = hub.createPairingCode();
@@ -209,6 +240,142 @@ test('a request times out if the browser never answers', async () => {
   await assert.rejects(hub.callBrowser({ session: { id: 's', label: 'A' }, name: 'x', args: {}, timeoutMs: 100 }), (e) => e.code === 'TIMEOUT');
   b.conn.close();
   await hub.close();
+});
+
+test('stopping during startup releases the port and prevents subsequent calls', async (t) => {
+  const port = await freePort();
+  const bridge = new Bridge({ session: { id: 's', label: 'Agent' }, log: silentLogger, version: '0.1.0', port, dir: tempDir() });
+  t.after(() => bridge.stop());
+  const starting = bridge.start();
+  await bridge.stop();
+  assert.equal(await starting, 'down');
+  await assert.rejects(bridge.status(), { code: 'BRIDGE_DOWN' });
+  const { hub } = await startHub({ port });
+  await hub.close();
+});
+
+test('stopping cancels a peer handshake before its timeout', { timeout: 2000 }, async (t) => {
+  const server = http.createServer();
+  const upgraded = new Promise((resolve) => {
+    server.on('upgrade', (req, socket, head) => resolve(completeUpgrade(req, socket, head)));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const bridge = new Bridge({ session: { id: 's', label: 'Agent' }, log: silentLogger, version: '0.1.0', port, dir: tempDir() });
+  const starting = bridge.start();
+  const conn = await upgraded;
+  t.after(() => conn.terminate());
+  await bridge.stop();
+  assert.equal(await starting, 'down');
+  assert.equal(bridge.mode, 'down');
+});
+
+test('concurrent calls retry a down bridge through a single peer connection', async (t) => {
+  const dir = tempDir();
+  const server = http.createServer();
+  server.on('upgrade', (req, socket, head) => {
+    completeUpgrade(req, socket, head).sendJson({ t: 'hello', app: 'trap-in-chrome', protocol: -1 });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const bridge = new Bridge({ session: { id: 's', label: 'Agent' }, log: silentLogger, version: '0.1.0', port, dir });
+  t.after(() => bridge.stop());
+  try {
+    assert.equal(await bridge.start(), 'down');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  const { hub } = await startHub({ dir, port });
+  t.after(() => hub.close());
+  const replies = await Promise.all([bridge.status(), bridge.status(), bridge.status()]);
+  assert.ok(replies.every((status) => status.mode === 'peer'));
+  assert.equal(hub.peers.size, 1);
+});
+
+async function startHubWithPeer(t) {
+  const { dir, port, hub } = await startHub();
+  const peer = new Bridge({ session: { id: 's', label: 'Agent' }, log: silentLogger, version: '0.1.0', port, dir });
+  t.after(() => peer.stop());
+  t.after(() => hub.close());
+  assert.equal(await peer.start(), 'peer');
+  return { hub, port, peer };
+}
+
+test('a peer that exits while waiting for a browser leaves no action queued', async (t) => {
+  const { hub, peer, port } = await startHubWithPeer(t);
+  const click = assert.rejects(peer.call({ name: 'click', args: { ref: 'r1' } }), { code: 'DISCONNECTED' });
+  await waitFor(() => hub.listenerCount('browser') === 1);
+  await peer.stop();
+  await click;
+  await waitFor(() => hub.peers.size === 0);
+  assert.equal(hub.listenerCount('browser'), 0);
+  const browser = await fakeBrowser({ port, code: hub.createPairingCode().code });
+  await hub.callBrowser({ session: { id: 's2', label: 'Other' }, name: 'tabs_list', args: {} });
+  assert.deepEqual(browser.calls.map(({ params }) => params.name), ['tabs_list']);
+});
+
+test('a browser disconnect on a live hub does not replay a peer request', async (t) => {
+  const { hub, peer, port } = await startHubWithPeer(t);
+  const browser = await fakeBrowser({ port, code: hub.createPairingCode().code, handler: () => new Promise(() => {}) });
+  const read = peer.call({ name: 'extract_links', args: {}, waitMs: 0 });
+  await waitFor(() => browser.calls.length === 1);
+  browser.conn.close();
+  await assert.rejects(read, { code: 'DISCONNECTED' });
+  assert.equal(peer.mode, 'peer');
+});
+
+test('failover retries extract_links on the selected browser and leaves actions interrupted', async (t) => {
+  const { hub, peer, port } = await startHubWithPeer(t);
+  const original = await fakeBrowser({ port, code: hub.createPairingCode().code, handler: () => new Promise(() => {}) });
+  const browserId = original.credentials.pairingId;
+  const calls = Promise.allSettled(['click', 'screenshot', 'extract_links'].map((name) =>
+    peer.call({ browserId, name, args: { tabId: 5 } })));
+  await waitFor(() => original.calls.length === 3);
+  await hub.close();
+  await waitFor(() => peer.mode === 'hub' && peer.hub.listenerCount('browser') > 0);
+  const other = await fakeBrowser({ port, code: peer.hub.createPairingCode().code, info: { ...BROWSER_INFO, installId: 'other' } });
+  const reconnected = await fakeBrowser({ port, credentials: original.credentials });
+  const [click, screenshot, links] = await calls;
+  assert.equal(click.reason?.code, 'DISCONNECTED');
+  assert.equal(screenshot.reason?.code, 'DISCONNECTED');
+  assert.equal(links.value?.browserId, browserId);
+  assert.deepEqual(other.calls, []);
+  assert.deepEqual(reconnected.calls.map(({ params }) => [params.name, params.args]), [['extract_links', { tabId: 5 }]]);
+});
+
+test('failover never replays an unselected read across multiple browser pairings', async (t) => {
+  const { hub, peer, port } = await startHubWithPeer(t);
+  const original = await fakeBrowser({ port, code: hub.createPairingCode().code, handler: () => new Promise(() => {}) });
+  assert.equal(peer.store.list().length, 1); // The peer's cached list can be stale.
+  const other = await fakeBrowser({ port, code: hub.createPairingCode().code, info: { ...BROWSER_INFO, installId: 'other' } });
+  other.conn.close();
+  await waitFor(() => hub.browsers.size === 1);
+
+  const read = Promise.allSettled([peer.call({ name: 'extract_links', args: {} })]);
+  await waitFor(() => original.calls.length === 1);
+  await hub.close();
+  await waitFor(() => peer.mode === 'hub');
+  const first = await fakeBrowser({ port, credentials: other.credentials });
+  const [result] = await read;
+  assert.equal(result.reason?.code, 'DISCONNECTED');
+  assert.match(result.reason.message, /browser_select/);
+  assert.deepEqual(first.calls, []);
+});
+
+test('failover pins an unselected read to the sole pairing before a new browser can connect', async (t) => {
+  const { hub, peer, port } = await startHubWithPeer(t);
+  const original = await fakeBrowser({ port, code: hub.createPairingCode().code, handler: () => new Promise(() => {}) });
+  const read = peer.call({ name: 'read_page', args: {} });
+  await waitFor(() => original.calls.length === 1);
+  await hub.close();
+  await waitFor(() => peer.mode === 'hub' && peer.hub.listenerCount('browser') === 1);
+  const other = await fakeBrowser({ port, code: peer.hub.createPairingCode().code, info: { ...BROWSER_INFO, installId: 'other' } });
+  const reconnected = await fakeBrowser({ port, credentials: original.credentials });
+  assert.equal((await read).browserId, original.credentials.pairingId);
+  assert.deepEqual(other.calls, []);
+  assert.equal(reconnected.calls.length, 1);
 });
 
 test('several MCP processes share one hub, and a peer takes over when the hub exits', async () => {

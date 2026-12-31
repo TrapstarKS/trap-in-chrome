@@ -40,6 +40,8 @@ export function readJson(file, fallback) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
     if (err.code === 'ENOENT') return fallback;
+    // JSON.parse errors can quote part of a private file, including pairing keys.
+    if (err instanceof SyntaxError) throw new Error(`Could not read ${file}: invalid JSON.`);
     throw new Error(`Could not read ${file}: ${err.message}`);
   }
 }

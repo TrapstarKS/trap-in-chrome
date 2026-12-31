@@ -1,14 +1,21 @@
 import { ext, ToolError, withTimeout } from '../lib/ext.js';
+import { armAlerts } from './alerts.js';
+
+const INPUTS = new Set(['click', 'keys', 'fill', 'type', 'hover']);
 
 /** Entry point serialized into the page. Must not reference anything outside itself. */
-function contentEntry(cmd, args, approvedOrigin) {
+function contentEntry(cmd, args, approvedOrigin, deadline, channel) {
+  if (Date.now() >= deadline) return { error: 'The command expired before it could run. Check the tab before retrying.' };
   if (location.origin !== approvedOrigin) return { error: 'The site changed. Retry the tool to check site access.' };
   const agent = globalThis.__trapInChrome;
   if (!agent) return { __notInjected: true };
-  return agent.run(cmd, args);
+  return agent.run(cmd, args, { deadline, channel });
 }
 
 function friendly(err, tabId) {
+  // A page-level error or alert can also contain "was removed" or "navigated".
+  // Only interpret browser API failures as a navigation.
+  if (err instanceof ToolError) return err;
   const msg = String(err?.message || err);
   if (/Cannot access|cannot be scripted|Missing host permission|extensions gallery|not allowed to access/i.test(msg)) {
     return new ToolError(`The browser does not allow extensions to access tab ${tabId} (${msg}). If site access was turned off for Trap in Chrome in the browser's extension settings, ask the user to allow it.`);
@@ -20,7 +27,7 @@ function friendly(err, tabId) {
     return new ToolError('The page navigated while the action ran. Read the page again.', 'NAVIGATED');
   }
   if (/error page/i.test(msg)) return new ToolError(`Tab ${tabId} shows a browser error page. Navigate to a working URL.`);
-  return err instanceof ToolError ? err : new ToolError(msg);
+  return new ToolError(msg);
 }
 
 async function exec(tabId, options) {
@@ -32,15 +39,35 @@ async function exec(tabId, options) {
  * Runs a page command in the tab's top frame, injecting the page agent on first use.
  * Timeouts usually mean the page is blocked by an alert or confirm dialog.
  */
-export async function runInPage(tab, cmd, args = {}, timeoutMs = 15_000) {
+export async function runInPage(tab, cmd, args = {}, timeoutMs = 15_000, recheck) {
   const tabId = tab.id;
-  const command = { func: contentEntry, args: [cmd, args, new URL(tab.url).origin] };
-  const timeoutMessage = `Tab ${tabId} did not respond within ${Math.round(timeoutMs / 1000)} s. A page dialog (alert, confirm, print) may be blocking it; ask the user to close it.`;
+  const origin = new URL(tab.url).origin;
+  const deadline = Date.now() + timeoutMs;
+  const timeoutMessage = `Tab ${tabId} did not respond within ${Math.round(timeoutMs / 1000)} s. A dialog may be blocking it. Ask the user to close it and check the page before repeating an action.`;
+  // A native modal can delay the injection itself. Never restart the clock or
+  // let a queued command begin after we already returned a timeout.
+  function run(options) {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new ToolError(timeoutMessage, 'TIMEOUT');
+    return withTimeout(exec(tabId, options), left, timeoutMessage);
+  }
   try {
-    let result = await withTimeout(exec(tabId, command), timeoutMs, timeoutMessage);
+    let channel = null;
+    if (INPUTS.has(cmd) && args.alerts !== 'manual') {
+      const id = crypto.randomUUID();
+      // Older engines or a page-provided alert may not support the helper.
+      // The original dialog stays under user control in that case.
+      const ready = await run({ world: 'MAIN', func: armAlerts, args: [origin, id, deadline] })
+        .catch((e) => { if (e.code === 'TIMEOUT') throw e; return false; });
+      if (ready === true) channel = id;
+      await recheck?.();
+    }
+    const command = { func: contentEntry, args: [cmd, args, origin, deadline, channel] };
+    let result = await run(command);
     if (result && result.__notInjected) {
-      await withTimeout(exec(tabId, { files: ['content.js'] }), timeoutMs, timeoutMessage);
-      result = await withTimeout(exec(tabId, command), timeoutMs, timeoutMessage);
+      await run({ files: ['content.js'] });
+      await recheck?.();
+      result = await run(command);
     }
     if (result === undefined || result === null) throw new ToolError('The page did not return a result. It may still be loading; try again.');
     if (result.error) throw new ToolError(result.error);

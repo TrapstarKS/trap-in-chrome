@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { McpServer } from '../server/src/mcp.js';
+import { silentLogger } from '../server/src/log.js';
 import { TOOL_DEFINITIONS, validateArgs } from '../server/src/tools.js';
 import { fakeBrowser, freePort, tempDir, waitFor } from './helpers.mjs';
 
@@ -42,6 +45,94 @@ function startServer(env) {
   };
 }
 
+async function runStdio(chunks) {
+  const calls = [];
+  const lines = [];
+  const handler = (args) => {
+    calls.push(args);
+    return { content: [{ type: 'text', text: args.text ?? '' }] };
+  };
+  const server = new McpServer({ tools: new Map([['echo', { handler }]]), log: silentLogger });
+  const output = new Writable({
+    highWaterMark: 1,
+    write(data, encoding, done) {
+      // Like a pipe to a slow reader, the last write can finish well after stdin closes.
+      setImmediate(() => {
+        lines.push(data.toString());
+        done();
+      });
+    },
+  });
+  await server.listen(Readable.from(chunks), output);
+  for (const line of lines) assert.match(line, /^[^\r\n\u2028\u2029]+\n$/);
+  return { calls, replies: lines.map((line) => JSON.parse(line)) };
+}
+
+test('stdio preserves split UTF-8 and JSON line separators, and flushes the last large reply on EOF', async () => {
+  const text = '🌎\u2028one\u2029two' + 'x'.repeat(256 * 1024);
+  const request = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'tools/call', params: { name: 'echo', arguments: { text } } }));
+  const split = request.indexOf('🌎') + 1;
+  const { replies } = await runStdio([Buffer.from('\r\n'), request.subarray(0, split), request.subarray(split)]);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].id, 0);
+  assert.equal(replies[0].result.content[0].text, text);
+});
+
+test('stdio rejects an oversized line once and recovers at the next newline', async () => {
+  const ping = JSON.stringify({ jsonrpc: '2.0', id: 'next', method: 'ping' });
+  // Over 32 MiB in UTF-8 but well under that limit in UTF-16 code units.
+  const { replies } = await runStdio([...Array(11).fill('界'.repeat(1024 * 1024)), ping + '\r\n' + ping + '\n']);
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].error.code, -32600);
+  assert.match(replies[0].error.message, /32 MiB/);
+  assert.deepEqual(replies[1], { jsonrpc: '2.0', id: 'next', result: {} });
+});
+
+test('stdio reports failed writes even after EOF and stops dispatching on a broken pipe', async () => {
+  const calls = [];
+  const tools = new Map([['echo', { handler: (args) => calls.push(args) }]]);
+  const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'echo' } });
+  async function check(input, write) {
+    const server = new McpServer({ tools, log: silentLogger });
+    const output = new Writable({ write });
+    await assert.rejects(server.listen(Readable.from([input]), output), /broken pipe/);
+    assert.equal(output.listenerCount('error'), 0);
+  }
+  // The unterminated final call runs, but its response fails after stdin closes.
+  await check(call, (data, encoding, done) => setImmediate(done, new Error('broken pipe')));
+  assert.deepEqual(calls, [{}]);
+  // Writing the parse error fails immediately, before the next call in the same chunk.
+  await check('{\n' + call + '\n', (data, encoding, done) => done(new Error('broken pipe')));
+  assert.deepEqual(calls, [{}]);
+});
+
+test('malformed requests never execute tools and valid notifications and responses stay silent', async () => {
+  const call = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'echo' } };
+  const batch = [
+    call,
+    { ...call, id: false },
+    { ...call, id: null },
+    { ...call, id: {} },
+    { ...call, id: 0.5 },
+    { ...call, id: 1, method: 3 },
+    { ...call, id: 2, result: {} },
+    { ...call, id: 3, params: [] },
+    { ...call, id: 4, params: { name: 'echo', arguments: null } },
+    { ...call, id: 5, params: { name: { toString: null } } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 6, result: {} },
+    { jsonrpc: '2.0', id: 7, method: 'ping' },
+  ];
+  const { calls, replies } = await runStdio(['[]\n', JSON.stringify(batch) + '\n']);
+  assert.deepEqual(calls, []);
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].error.code, -32600);
+  assert.deepEqual(replies[1].map(({ id, error }) => [id, error?.code]), [
+    [null, -32600], [null, -32600], [null, -32600], [null, -32600], [1, -32600], [2, -32600],
+    [3, -32602], [4, -32602], [5, -32602], [7, undefined],
+  ]);
+});
+
 test('tool definitions are valid and unique', () => {
   const names = new Set();
   for (const def of TOOL_DEFINITIONS) {
@@ -77,7 +168,7 @@ test('0.2 schemas: tab filter, intentional close and access guidance', async () 
   assert.match(validateArgs(close.inputSchema, { force: 'yes' }), /true or false/);
   assert.match(close.description, /user asked/);
   assert.equal(close.annotations.destructiveHint, true);
-  for (const name of ['read_page', 'get_text', 'find', 'screenshot', 'wait_for']) {
+  for (const name of ['read_page', 'get_text', 'extract_links', 'find', 'screenshot', 'wait_for']) {
     assert.match(TOOL_DEFINITIONS.find((d) => d.name === name).inputSchema.properties.tabId.description, /tab in front/);
   }
   assert.match(SERVER_INSTRUCTIONS, /every website and every regular tab/);
@@ -106,7 +197,8 @@ test('MCP stdio server: handshake, tools, pairing and routing to a browser', asy
 
     assert.deepEqual((await server.request('ping', {})).result, {});
     const list = await server.request('tools/list', {});
-    assert.ok(list.result.tools.length >= 20);
+    assert.ok(list.result.tools.length >= 21);
+    assert.ok(list.result.tools.some((t) => t.name === 'extract_links'));
     assert.ok(list.result.tools.some((t) => t.name === 'extract_table'));
     assert.ok(list.result.tools.every((t) => !('browser' in t)));
 

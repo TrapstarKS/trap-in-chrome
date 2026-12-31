@@ -73,10 +73,15 @@ export class PairingStore {
 }
 
 export function publicPairing(p) {
+  const browser = p.browser;
   return {
     id: p.id,
     label: p.label,
-    browser: p.browser ?? null,
+    browser: browser ? {
+      name: browser.name ?? null,
+      version: browser.version ?? null,
+      platform: browser.platform ?? null,
+    } : null,
     createdAt: p.createdAt,
     lastSeenAt: p.lastSeenAt ?? null,
   };

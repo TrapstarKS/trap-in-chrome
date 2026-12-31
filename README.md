@@ -6,12 +6,12 @@
 
 <p align="center">
   Control Chrome, Opera GX and Firefox from an MCP client on your computer.<br>
-  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">20 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">21 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 ---
 
-Ask your agent to open a site, follow a link, fill out a form or check a layout. Trap in Chrome connects your MCP client to your existing browser profile through two components.
+Ask your agent to open a site, list all the links in a section, fill out a form or check a layout. Trap in Chrome connects your MCP client to your existing browser profile through two components.
 
 - **A browser extension** for Chrome, Opera GX and Firefox. Other Chromium browsers such as Edge and Brave should also work. It acts in the tabs you allow.
 - **A local MCP server** (`trap-in-chrome-mcp`). Your AI app starts it over stdio. It connects to the extension through an authenticated loopback bridge.
@@ -58,10 +58,10 @@ Download **one browser package** and **the MCP server** from the [latest release
 
 | File | For |
 | --- | --- |
-| [`trap-in-chrome-chromium-0.3.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/trap-in-chrome-chromium-0.3.0.zip) | Chrome, Opera GX and other Chromium browsers |
-| [`trap-in-chrome-firefox-0.3.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/trap-in-chrome-firefox-0.3.0.zip) | Firefox |
-| [`trap-in-chrome-mcp-0.3.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/trap-in-chrome-mcp-0.3.0.zip) | The MCP server (all platforms) |
-| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.3.0/SHA256SUMS.txt) | Checksums |
+| [`trap-in-chrome-chromium-0.4.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/trap-in-chrome-chromium-0.4.0.zip) | Chrome, Opera GX and other Chromium browsers |
+| [`trap-in-chrome-firefox-0.4.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/trap-in-chrome-firefox-0.4.0.zip) | Firefox |
+| [`trap-in-chrome-mcp-0.4.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/trap-in-chrome-mcp-0.4.0.zip) | The MCP server (all platforms) |
+| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/SHA256SUMS.txt) | Checksums |
 
 To verify just the files you downloaded, compare `shasum -a 256 *.zip` on macOS, `sha256sum *.zip` on Linux or `Get-FileHash *.zip` in PowerShell with the entries in `SHA256SUMS.txt`.
 
@@ -77,7 +77,7 @@ Then pin the extension so its toolbar button stays visible.
 
 ### 3. Add the MCP server to your AI app
 
-Unzip `trap-in-chrome-mcp-0.3.0.zip` to a permanent location. The server has no dependencies. Print a ready-made config with absolute paths:
+Unzip the MCP server archive to a permanent location. Run the following command to print a config with absolute paths. In 0.4.0, add `--json` for JSON alone or `--format codex` for Codex TOML.
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -106,7 +106,7 @@ More clients (VS Code, Codex) are covered in [docs/setup.md](docs/setup.md#mcp-c
 
 ### 4. Pair
 
-Ask your AI app to *check the browser status*. It calls `browser_status` and replies with a code such as `K7QM-3XPA`. Click the Trap in Chrome toolbar button and enter the code. Pairing happens once per browser profile.
+Ask your AI app to *check the browser status*. It calls `browser_status` and replies with a code such as `K7QM-3XPA`. Click the Trap in Chrome toolbar button and enter the code. In 0.4.0 you can paste the whole reply if it contains one pairing code. Pairing happens once per browser profile.
 
 You can also pair from a terminal:
 
@@ -119,6 +119,8 @@ That's it. Ask your AI to "summarize the tab I have open" or "open example.com a
 ## Choosing access
 
 Open the extension's settings and go to **Access**, or click **Change** in the popup.
+
+Under **Site rules**, type part of a domain to filter the lists or paste a URL to check which rules apply without opening the page.
 
 | Setting | Default | Restricted option |
 | --- | --- | --- |
@@ -133,7 +135,7 @@ Some things never change with these settings:
 - An agent session never sees another session's tabs.
 - `tab_close` only closes tabs the agent opened. It leaves your own tabs open unless the agent names the exact tab and passes `force: true`, which it should do only when you ask.
 
-**Upgrading to 0.3.** Update the extension and the MCP server together. Element refs now look like `k3fz.e12`, and `read_page` and `get_text` start with the main content (pass `region: "all"` for menus and sidebars). See the [changelog](CHANGELOG.md).
+**Upgrading to 0.4.** Update the extension and the MCP server together, then restart your MCP client to refresh its tool list. Access defaults are unchanged. If you're coming from a version before 0.3, element refs now look like `k3fz.e12`, and `read_page` and `get_text` start with the main content (pass `region: "all"` for menus and sidebars). See the [changelog](CHANGELOG.md).
 
 **Upgrading from 0.1.** If you never saved settings in 0.1, the update switches you to full access, and the popup tells you so once. If you saved settings in 0.1 (for example, you chose "always allow" or blocked a site), those choices are kept and agents stay limited to their own tabs and tabs you share. The popup's **Review access** button takes you to the new options.
 
@@ -143,13 +145,14 @@ Some things never change with these settings:
 | --- | --- |
 | `browser_status` | Shows connected browsers and this session's tabs. Shows a pairing code when no browser is connected. |
 | `browser_select` | Chooses a browser when several are connected. |
-| `tabs_list` | Lists the tabs this session may use, with an optional text filter. |
+| `tabs_list` | Lists the tabs this session may use, with a text filter and pagination. |
 | `tab_open` | Opens a tab in the agent's tab group, optionally with a URL. |
 | `tab_select` | Makes any available tab the current one, including tabs you opened. |
 | `tab_close` | Closes an agent tab. Leaves your own tabs open unless asked explicitly. |
 | `navigate` | Loads a URL, or goes back, forward or reloads. Reports redirects and can wait for content that renders late. |
 | `read_page` | Returns a compact accessibility outline with element refs like `k3fz.e12`, main content first. |
-| `find` | Finds elements by words such as "Apply button" or by CSS selector. |
+| `find` | Searches by words, exact accessible name or CSS selector, optionally within one element. |
+| `extract_links` | Lists link names, absolute URLs and clickable refs without visiting the destinations. Filters by text or origin and skips duplicates by default. |
 | `get_text` | Returns readable text of the main content as light Markdown, paginated, or only lines matching `grep`. |
 | `extract_table` | Reads a table or grid as JSON or CSV, with lazy rows, numbers and pagination. |
 | `click` | Clicks by ref or by screenshot coordinates. Reports how the control changed, new tabs and navigation. |
@@ -160,7 +163,7 @@ Some things never change with these settings:
 | `scroll` | Scrolls the page, an app's scrolling panel or an element, or scrolls an element into view. |
 | `wait_for` | Waits for text (inside an element if given), a number of matches, stable content, or a delay. |
 | `screenshot` | Captures the viewport, one element or a rectangle as JPEG or PNG; can save to a folder you configure. |
-| `batch` | Runs several steps in one call, passing refs between steps (`$prev.0`), with short output if wanted. |
+| `batch` | Runs several steps in one call. Reuse refs from the last step (`$prev.0`) or an earlier one (`$step.1.0`). |
 
 Full parameters and examples: [docs/tools.md](docs/tools.md).
 
@@ -195,7 +198,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Screenshots capture the visible viewport and bring the tab to the front of its window (with `focus: false` they refuse instead).
 - Tables whose rows are virtualized (rows are removed while scrolling) are read as far as they are in the page. `extract_table` marks the result incomplete when the grid advertises more rows (`aria-rowcount`, `aria-rowindex`); a grid that recycles rows without saying so cannot be detected.
 - `get_text` `grep` supports a regular-expression subset (no back-references or lookaround); see [docs/tools.md](docs/tools.md#get_text).
-- Native `alert`/`confirm` dialogs, file uploads, downloads and browser UI are out of scope; handle these yourself.
+- Input tools acknowledge synchronous `alert()` messages in the top page and report the text to your AI app. Pass [`alerts: "manual"`](docs/tools.md#acting) to handle them yourself. Confirmations, prompts, delayed alerts and dialogs already on screen still need your attention.
+- File uploads, downloads and browser UI are out of scope.
 - Firefox needs a signed build for permanent installs. The release archive can be loaded temporarily or submitted to addons.mozilla.org.
 - The extension is not yet in the Chrome Web Store or addons.mozilla.org.
 

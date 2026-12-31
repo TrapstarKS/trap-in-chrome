@@ -18,7 +18,7 @@ const SCRIPT = fileURLToPath(import.meta.url);
 
 const HELP = `Trap in Chrome MCP server ${VERSION}
 
-Usage: trap-in-chrome-mcp [command]
+Usage: trap-in-chrome-mcp [command] [options]
 
 Commands:
   serve            Run the MCP server over stdio (default). Your AI app starts this.
@@ -29,6 +29,12 @@ Commands:
   config           Print the config directory, port and an MCP client config snippet.
   help, --help     Show this help.
   --version        Print the version.
+
+Output options:
+  config --json           Print just the MCP client JSON (mcpServers).
+  config --format codex   Print a TOML block for Codex.
+  status --json           Print bridge, browser and agent session details as JSON.
+  pairings --json         Print the list of paired browsers as JSON, without keys.
 
 Environment:
   TRAP_IN_CHROME_PORT   Loopback port for the browser bridge (default 18727).
@@ -66,7 +72,9 @@ async function serve() {
 
 async function withBridge(label, fn) {
   const log = createLogger({ level: process.env.TRAP_IN_CHROME_LOG || 'error' });
-  const bridge = new Bridge({ session: { id: randomToken(9), label }, log, version: VERSION });
+  // Agent labels are client-provided. Mark CLI sessions by id so no agent name is reserved.
+  const session = { id: `cli:${randomToken(9)}`, label };
+  const bridge = new Bridge({ session, log, version: VERSION });
   await bridge.start();
   try {
     return await fn(bridge);
@@ -75,13 +83,17 @@ async function withBridge(label, fn) {
   }
 }
 
-function printStatus(status) {
+function printStatus(status, format) {
+  const sessions = status.sessions.filter((s) => !s.id.startsWith('cli:'));
+  if (format === 'json') {
+    const { mode, hub, browsers } = status;
+    return console.log(JSON.stringify({ mode, hub, browsers, sessions }, null, 2));
+  }
   console.log(`Bridge: 127.0.0.1:${status.hub.port} (hub pid ${status.hub.pid}, version ${status.hub.version})`);
   if (!status.browsers.length) console.log('Browsers: none paired');
   for (const b of status.browsers) {
     console.log(`  ${b.connected ? '●' : '○'} ${b.label}  id ${b.id.slice(0, 8)}  ${b.connected ? 'connected' : 'offline'}`);
   }
-  const sessions = status.sessions.filter((s) => !s.label.startsWith('CLI'));
   console.log(`Agent sessions: ${sessions.length ? sessions.map((s) => sessionDisplayName(s, sessions)).join(', ') : 'none'}`);
 }
 
@@ -109,9 +121,10 @@ async function pair() {
   });
 }
 
-function pairings() {
+function pairings(format) {
   const store = new PairingStore(configDir());
   const list = store.load().pairings.map(publicPairing);
+  if (format === 'json') return console.log(JSON.stringify(list, null, 2));
   if (!list.length) return console.log('No paired browsers.');
   for (const p of list) {
     console.log(`${p.id}  ${p.label}  paired ${p.createdAt}${p.lastSeenAt ? `  last seen ${p.lastSeenAt}` : ''}`);
@@ -119,11 +132,6 @@ function pairings() {
 }
 
 async function revoke(target) {
-  if (!target) {
-    console.error('Usage: trap-in-chrome-mcp revoke <id|--all>');
-    process.exitCode = 2;
-    return;
-  }
   const id = target === '--all' ? '*' : target;
   await withBridge('CLI revoke', async (bridge) => {
     const { removed } = await bridge.revoke(id);
@@ -131,41 +139,70 @@ async function revoke(target) {
   });
 }
 
-function config() {
-  const snippet = {
-    mcpServers: { 'trap-in-chrome': { command: process.execPath, args: [SCRIPT] } },
-  };
+// Keep ordinary paths double-quoted. Quote shell metacharacters literally on POSIX and PowerShell.
+function shellPath(value) {
+  const windows = process.platform === 'win32';
+  if (!/["$`!%]/.test(value) && (windows || !value.includes('\\'))) return `"${value}"`;
+  const quote = windows ? `''` : `'\\''`;
+  return `'${value.replaceAll("'", quote)}'`;
+}
+
+function config(format) {
+  const server = { command: process.execPath, args: [SCRIPT] };
+  const snippet = JSON.stringify({ mcpServers: { 'trap-in-chrome': server } }, null, 2);
+  if (format === 'json') return console.log(snippet);
+  if (format === 'codex') {
+    // JSON string escapes also work in TOML basic strings. TOML additionally forbids raw DEL.
+    const toml = (value) => JSON.stringify(value).replaceAll('\x7f', '\\u007f');
+    return console.log(`[mcp_servers.trap-in-chrome]\ncommand = ${toml(server.command)}\nargs = ${toml(server.args)}`);
+  }
   console.log(`Config directory: ${configDir()}`);
   console.log(`Bridge port:      ${resolvePort()}`);
   console.log(`Server script:    ${SCRIPT}\n`);
   console.log('MCP client config (JSON):');
-  console.log(JSON.stringify(snippet, null, 2));
+  console.log(snippet);
   console.log('\nClaude Code:');
-  console.log(`  claude mcp add trap-in-chrome -- "${process.execPath}" "${SCRIPT}"`);
+  console.log(`  claude mcp add trap-in-chrome -- ${shellPath(process.execPath)} ${shellPath(SCRIPT)}`);
+}
+
+function usage(args) {
+  console.error(`Usage: trap-in-chrome-mcp ${args}`);
+  process.exitCode = 2;
 }
 
 async function main(argv) {
   const [cmd = 'serve', ...rest] = argv;
+  let format = 'text';
+  if (rest.length && ['config', 'status', 'pairings'].includes(cmd)) {
+    if (rest.length === 1 && rest[0] === '--json') format = 'json';
+    else if (cmd === 'config' && rest.length === 2 && rest[0] === '--format' && rest[1] === 'codex') format = 'codex';
+    else return usage(cmd === 'config' ? 'config [--json | --format codex]' : `${cmd} [--json]`);
+  }
   switch (cmd) {
     case 'serve':
+      if (rest.length) return usage('serve');
       return serve();
     case 'pair':
+      if (rest.length) return usage('pair');
       return pair();
     case 'status':
-      return withBridge('CLI status', async (bridge) => printStatus(await bridge.status()));
+      return withBridge('CLI status', async (bridge) => printStatus(await bridge.status(), format));
     case 'pairings':
-      return pairings();
+      return pairings(format);
     case 'revoke':
+      if (rest.length !== 1 || !rest[0] || ['*', '--json', '--format'].includes(rest[0])) return usage('revoke <id|--all>');
       return revoke(rest[0]);
     case 'config':
-      return config();
+      return config(format);
     case '--version':
     case '-v':
     case 'version':
+      if (rest.length) return usage(cmd);
       return console.log(VERSION);
     case 'help':
     case '--help':
     case '-h':
+      if (rest.length) return usage(cmd);
       return console.log(HELP);
     default:
       console.error(`Unknown command "${cmd}".\n\n${HELP}`);

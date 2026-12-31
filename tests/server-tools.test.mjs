@@ -1,30 +1,30 @@
-// Server-side tool handling: tab lines, batch output and $prev refs, screenshot files.
+// Server-side tool handling: tab lines, batch output and refs, screenshot files.
 import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { sessionDisplayName, shortSessionId } from '../server/src/client-name.js';
 import { checkScreenshotName } from '../server/src/screenshot-file.js';
-import { createTools, substitutePrev, timeoutFor, toMcpResult, TOOL_DEFINITIONS, validateArgs } from '../server/src/tools.js';
+import { createTools, timeoutFor, toMcpResult, TOOL_DEFINITIONS, validateArgs } from '../server/src/tools.js';
 import { shortSessionId as extensionShortId } from '../extension/src/lib/policy.js';
 import { tempDir } from './helpers.mjs';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).toString('base64');
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]).toString('base64');
 
-/** A bridge whose browser answers with `answer(name, args)`; records every call. */
-function fakeBridge(answer, { sessions = [] } = {}) {
+/** A bridge whose browser answers with `answer(name, args, browserId)`; records every call. */
+function fakeBridge(answer, { sessions = [], browsers = [{ id: 'browser-1', label: 'Test Chrome', connected: true }] } = {}) {
   const calls = [];
   const session = { id: 'sess-one', label: 'Claude Code' };
   return {
     calls,
     session,
-    async call({ name, args, timeoutMs }) {
-      calls.push({ name, args, timeoutMs });
-      return { result: await answer(name, args) };
+    async call({ name, args, timeoutMs, browserId }) {
+      calls.push({ name, args, timeoutMs, browserId });
+      return { result: await answer(name, args, browserId) };
     },
     async status() {
-      return { hub: { port: 1 }, mode: 'hub', browsers: [{ id: 'browser-1', label: 'Test Chrome', connected: true }], sessions: [session, ...sessions] };
+      return { hub: { port: 1 }, mode: 'hub', browsers, sessions: [session, ...sessions] };
     },
     async pairingCode() {
       return { code: 'ABCD-EFGH', expiresAt: Date.now() + 60_000 };
@@ -34,6 +34,51 @@ function fakeBridge(answer, { sessions = [] } = {}) {
 
 const textOf = (r) => r.content.filter((c) => c.type === 'text').map((c) => c.text).join('');
 const TAB = (url, title = 'Shop') => ({ id: 7, title, url });
+
+test('browser_status probes only the browser it reported as connected', async () => {
+  const bridge = fakeBridge(() => ({ text: 'Tabs' }));
+  const tools = createTools({ bridge, version: 'test' });
+  await tools.get('browser_status').handler({});
+  assert.deepEqual(bridge.calls.map(({ name, browserId }) => [name, browserId]), [['tabs_list', 'browser-1']]);
+});
+
+test('an offline selection survives status probes and tool errors until the browser reconnects', async () => {
+  const work = { id: 'work', label: 'Work', connected: true };
+  const other = { id: 'personal', label: 'Personal', connected: true };
+  const bridge = fakeBridge((name, args, browserId) => {
+    if (browserId === work.id && !work.connected) throw Object.assign(new Error('Work is offline.'), { code: 'BROWSER_NOT_FOUND' });
+    return { text: name };
+  }, { browsers: [work, other] });
+  const tools = createTools({ bridge, version: 'test' });
+  await tools.get('browser_select').handler({ browser: work.id });
+  work.connected = false;
+  const status = textOf(await tools.get('browser_status').handler({}));
+  assert.match(status, /Work .*offline, selected/);
+  assert.match(status, /browser_select/);
+  assert.equal(bridge.calls.length, 0);
+  const failed = await tools.get('read_page').handler({});
+  assert.equal(failed.isError, true);
+  assert.match(textOf(failed), /browser_select/);
+  assert.equal((await tools.get('click').handler({ ref: 'ab12.e3' })).isError, true);
+  work.connected = true;
+  assert.equal((await tools.get('read_page').handler({})).isError, false);
+  assert.deepEqual(bridge.calls.map((call) => call.browserId), ['work', 'work', 'work']);
+});
+
+test('a late error from one browser cannot clear a newer selection', async () => {
+  const browsers = [{ id: 'one', label: 'First', connected: true }, { id: 'two', label: 'Second', connected: true }];
+  const read = Promise.withResolvers();
+  const bridge = fakeBridge((name) => name === 'read_page' ? read.promise : { text: name }, { browsers });
+  const tools = createTools({ bridge, version: 'test' });
+  const select = tools.get('browser_select').handler;
+  await select({ browser: 'one' });
+  const pending = tools.get('read_page').handler({});
+  await select({ browser: 'two' });
+  read.reject(Object.assign(new Error('First is offline.'), { code: 'BROWSER_NOT_FOUND' }));
+  assert.equal((await pending).isError, true);
+  await tools.get('tabs_list').handler({});
+  assert.deepEqual(bridge.calls.map((call) => call.browserId), ['one', 'two']);
+});
 
 test('the tab line comes from structured data and is skipped when the body names the tab', () => {
   const r = toMcpResult({ text: 'Clicked.', tab: TAB('https://shop.test/') });
@@ -99,10 +144,96 @@ test('batch $prev uses refs the previous step returned, never refs parsed from p
   assert.deepEqual(bridge.calls.at(-1).args, { text: '$prev.0', ref: 'ab12.e3' });
 });
 
-test('substitutePrev reports a failed previous step', () => {
-  const r = substitutePrev({ ref: '$prev.0' }, { failed: true, refs: ['ab12.e1'], tool: 'find' }, 3);
-  assert.match(r.error, /step 2, which failed/);
-  assert.deepEqual(substitutePrev({ ref: 'ab12.e9' }, null, 1), { args: { ref: 'ab12.e9' } });
+test('batch mixes refs from earlier steps and leaves literal fields alone even with short output', async () => {
+  const bridge = fakeBridge((name) => {
+    if (name === 'find') return { text: 'Found [ref=zz99.e1]', refs: ['ab12.e3', 'ab12.e4'] };
+    if (name === 'wait_for') return { text: 'Ready.', refs: ['ab12.e7'] };
+    return { text: name };
+  });
+  const batch = createTools({ bridge, version: 'test' }).get('batch').handler;
+  const fields = [
+    { ref: '$step.1.1', value: '$step.1.0' },
+    { ref: '$prev', value: true },
+    { ref: 'ab12.e9', value: 'literal' },
+  ];
+  const r = await batch({
+    steps: [
+      { tool: 'find', args: { query: 'Name field' } },
+      { tool: 'wait_for', args: { selector: '#agree' } },
+      { tool: 'fill_form', args: { fields } },
+      { tool: 'hover', args: { ref: '$step.2.0' } },
+    ],
+    output: 'errors',
+  });
+  assert.equal(r.isError, false, textOf(r));
+  assert.deepEqual(bridge.calls[2].args.fields, [
+    { ref: 'ab12.e4', value: '$step.1.0' },
+    { ref: 'ab12.e7', value: true },
+    { ref: 'ab12.e9', value: 'literal' },
+  ]);
+  assert.equal(fields[0].ref, '$step.1.1', 'input is unchanged');
+  assert.equal(bridge.calls[3].args.ref, 'ab12.e7');
+});
+
+test('batch keeps ref indexes stable and skips the whole form if any ref is invalid', async () => {
+  const bridge = fakeBridge((name) => {
+    if (name === 'find') return { text: '[ref=zz99.e1]', refs: [null, 'ab12.e2', '$step.1.1', 'ab12.e4'] };
+    return { text: name };
+  });
+  const batch = createTools({ bridge, version: 'test' }).get('batch').handler;
+  const result = await batch({
+    steps: [
+      { tool: 'find', args: { selector: 'input' } },
+      { tool: 'click', args: { ref: '$prev.0' } },
+      { tool: 'fill_form', args: { fields: [{ ref: '$step.1.1', value: 'Ada' }, { ref: '$step.1.2', value: 'Lovelace' }] } },
+      { tool: 'hover', args: { ref: '$step.1.3' } },
+    ],
+    stopOnError: false,
+    output: 'last',
+  });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /Step 2 \(click\) failed: "\$prev\.0" refers to an invalid ref from step 1/);
+  assert.match(textOf(result), /Step 3 \(fill_form\) failed: "\$step\.1\.2" refers to an invalid ref from step 1/);
+  assert.deepEqual(bridge.calls.map(({ name }) => name), ['find', 'hover']);
+  assert.equal(bridge.calls[1].args.ref, 'ab12.e4');
+});
+
+test('batch refuses failed, missing or invalid refs before running the affected step', async () => {
+  const bridge = fakeBridge((name, args) => {
+    if (name === 'get_text') return { text: '[ref=zz99.e1]' };
+    if (name === 'find') return { text: 'Found.', refs: [args.ref ? 'ab12.e3' : 'ab12.e1'] };
+    if (name === 'wait_for') return { text: 'Failed.', isError: true, refs: ['ab12.e2'] };
+    return { text: name };
+  });
+  const batch = createTools({ bridge, version: 'test' }).get('batch').handler;
+  const click = (ref) => ({ tool: 'click', args: { ref } });
+  const r = await batch({
+    steps: [
+      { tool: 'get_text' },
+      { tool: 'find', args: { query: 'x' } },
+      { tool: 'wait_for', args: { selector: '#missing' } },
+      click('$prev.0'), click('$step.3.0'), click('$step.1.0'), click('$step.2.1'),
+      click('$step.0.0'), click('$step.9.0'), click('$step.11.0'), click('$step.1'), click('$step.1.-1'),
+      { tool: 'find', args: { query: 'Save', ref: '$step.2.0' } },
+      { tool: 'hover', args: { ref: '$step.13.0' } },
+    ],
+    stopOnError: false,
+    output: 'errors',
+  });
+  assert.equal(r.isError, true);
+  const text = textOf(r);
+  assert.equal(text.match(/step 3, which failed/g)?.length, 2);
+  assert.match(text, /step 1 \(get_text\), which returned no refs/);
+  assert.match(text, /needs ref number 2 from step 2, which returned 1 ref\./);
+  assert.equal(text.match(/must refer to an earlier step/g)?.length, 3);
+  assert.equal(text.match(/Invalid batch ref/g)?.length, 2);
+  assert.deepEqual(bridge.calls.map((call) => call.name), ['get_text', 'find', 'wait_for', 'find', 'hover']);
+  assert.equal(bridge.calls.at(-2).args.ref, 'ab12.e1');
+  assert.equal(bridge.calls.at(-1).args.ref, 'ab12.e3', 'step numbers include failed steps');
+
+  const fresh = await batch({ steps: [click('$step.2.0'), { tool: 'find' }] });
+  assert.match(textOf(fresh), /Stopped after step 1 failed/);
+  assert.equal(bridge.calls.length, 5, 'refs never cross batches');
 });
 
 test('batch output modes keep failures, numbering and images', async () => {

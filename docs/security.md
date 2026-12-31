@@ -90,6 +90,12 @@ Settings carry a `settingsVersion`, so the migration runs once and later choices
 - **Stop.** The toolbar switch or the **Stop** button on any page an agent is using pauses every agent at once. Stop accepts only trusted user clicks (`event.isTrusted`); page scripts cannot press it, and the background only accepts the message from the extension's own content script. Pausing cancels pending site requests and in-page waits, and hides the indicator in every tab.
 - **Badge.** The toolbar shows "AI" on agent tabs and on the tab currently in use. Its tooltip names the working app.
 
+### JavaScript alerts
+
+While dispatching input, the extension can acknowledge native `alert()` messages on the approved top page. A fixed helper runs in the page's JavaScript world with the approved origin, a temporary event name and a deadline. It gets no tool arguments or extension privileges. The isolated agent only accepts bounded message text through that channel. A page can forge this text, so treat it like any other untrusted page content.
+
+Alert text can contain sensitive data. Use `alerts: "manual"` on an input action to leave alerts in the browser. The extension never supplies an answer to `confirm()` or `prompt()`.
+
 ## What agents can and cannot do
 
 They can:

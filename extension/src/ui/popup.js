@@ -2,7 +2,11 @@ import { el, ext, formatCode, send } from './messaging.js';
 
 let tabId = null;
 let last = null;
-let busy = false;
+let revision = 0;
+let polling = false;
+const pendingControls = new Set();
+const codeInput = el('code');
+const CODE = /^[A-HJKMNP-Z2-9]{8}$/;
 
 const STATUS = {
   connected: { tone: 'ok', chip: 'Connected' },
@@ -28,28 +32,24 @@ async function currentTabId() {
 }
 
 function render(s) {
-  last = s;
   el('browser-label').textContent = s.label;
+  el('browser-label').title = s.label;
   el('version').textContent = `v${s.version}`;
   const st = s.paused ? { tone: 'bad', chip: 'Paused' } : STATUS[s.status] ?? STATUS.starting;
   el('chip').dataset.tone = st.tone;
-  el('chip-text').textContent = st.chip;
+  if (el('chip-text').textContent !== st.chip) el('chip-text').textContent = st.chip;
 
   el('pair').hidden = s.paired;
   el('conn').hidden = !s.paired;
-  if (!s.paired && s.message) el('pair-error').textContent = s.message;
-
   if (s.paired) {
+    codeInput.value = '';
+    pairError('');
     const title = el('conn-title');
     const detail = el('conn-detail');
     el('retry').hidden = s.status === 'connected' || s.status === 'connecting';
     if (s.status === 'connected') {
-      title.textContent = s.sessions.length ? 'Connected' : 'Connected, no agents yet';
-      detail.textContent = s.sessions.length
-        ? s.access.tabScope === 'all'
-          ? 'These AI apps can use your tabs. Their own tabs are grouped under their name.'
-          : 'These AI apps can use the tabs they open and tabs you share.'
-        : 'Ask your AI app to use the browser.';
+      title.textContent = s.sessions.length ? 'Agent sessions' : 'No agents yet';
+      detail.textContent = s.sessions.length ? '' : 'Ask your AI app to use the browser.';
     } else if (s.status === 'connecting' || s.status === 'starting') {
       title.textContent = 'Connecting…';
       detail.textContent = `Looking for the server on port ${s.port}.`;
@@ -60,31 +60,13 @@ function render(s) {
       title.textContent = 'Waiting for the MCP server';
       detail.textContent = 'Your AI app starts it when needed. This browser reconnects on its own.';
     }
-    const list = el('sessions');
-    list.replaceChildren(
-      ...s.sessions.map((session) => {
-        const li = document.createElement('li');
-        const who = document.createElement('span');
-        who.className = 'who';
-        const name = document.createElement('span');
-        name.textContent = session.label;
-        who.append(name);
-        if (session.activity) {
-          const now = document.createElement('small');
-          now.textContent = session.activity.text;
-          who.append(now);
-        }
-        const count = document.createElement('span');
-        count.textContent = session.tabs === 1 ? '1 own tab' : `${session.tabs} own tabs`;
-        li.append(who, count);
-        return li;
-      }),
-    );
-    list.hidden = s.status !== 'connected' || s.sessions.length === 0;
+    renderSessions(s);
+  } else if (!codeInput.value && (!last || last.paired || last.message !== s.message)) {
+    pairError(s.message);
   }
 
   el('pending').hidden = s.pending.length === 0;
-  if (s.pending.length) {
+  if (s.pending.length && s.pending[0].id !== last?.pending[0]?.id) {
     const p = s.pending[0];
     el('pending-text').textContent = `${p.sessionLabel} is waiting for your answer about ${p.display}. Check the request window.`;
   }
@@ -94,8 +76,36 @@ function render(s) {
   renderTab(s.tab, s.paired, s.access);
 
   const pause = el('pause');
+  el('control').hidden = false;
+  el('control').dataset.paused = String(s.paused);
   pause.setAttribute('aria-checked', String(!s.paused));
-  el('pause-detail').textContent = s.paused ? 'Paused. Agents cannot act until you turn this back on.' : 'On. Turn off to stop all agents at once.';
+  el('pause-detail').textContent = s.paused ? 'Paused until you turn it back on.' : 'Turn off to pause all agents.';
+  last = s;
+}
+
+function renderSessions(s) {
+  const list = el('sessions');
+  list.hidden = s.status !== 'connected' || s.sessions.length === 0;
+  // A tab title, access change or other unrelated update should leave the list alone.
+  if (last?.paired && JSON.stringify(s.sessions) === JSON.stringify(last.sessions)) return;
+  list.replaceChildren(...s.sessions.map((session) => {
+    const li = document.createElement('li');
+    const who = document.createElement('span');
+    who.className = 'who';
+    const name = document.createElement('span');
+    name.textContent = session.label;
+    who.append(name);
+    if (session.activity) {
+      const now = document.createElement('small');
+      now.textContent = session.activity.text;
+      now.title = session.activity.text;
+      who.append(now);
+    }
+    const count = document.createElement('span');
+    count.textContent = session.tabs === 1 ? '1 own tab' : `${session.tabs} own tabs`;
+    li.append(who, count);
+    return li;
+  }));
 }
 
 function renderNotice(s) {
@@ -106,24 +116,23 @@ function renderNotice(s) {
 
 function renderAccess(s) {
   const section = el('access');
-  section.hidden = !s.paired;
-  if (!s.paired) return;
+  section.hidden = false;
   const { siteMode, tabScope, blocked } = s.access;
   const full = siteMode === 'all' && tabScope === 'all';
   section.dataset.mode = full ? 'full' : 'restricted';
   const blockedText = blocked ? ` ${blocked === 1 ? '1 blocked site is' : `${blocked} blocked sites are`} off limits.` : '';
   if (full) {
     el('access-title').textContent = 'Full access';
-    el('access-detail').textContent = `AI apps can use every website and every regular tab, without asking.${blockedText}`;
+    el('access-detail').textContent = `Paired apps can use all regular tabs and sites without asking.${blockedText}`;
   } else {
     el('access-title').textContent = 'Restricted access';
     const tabs = tabScope === 'all' ? 'Every regular tab' : 'Only tabs agents open and tabs you share';
     const sites = siteMode === 'all' ? 'every website' : 'you approve each new site';
-    el('access-detail').textContent = `${tabs}; ${sites}.${blockedText}`;
+    el('access-detail').textContent = `${tabs} · ${sites}.${blockedText}`;
   }
   el('access-risk').textContent =
     tabScope === 'all' || siteMode === 'all'
-      ? 'This includes pages where you are signed in, such as email or banking. Block sensitive sites, or restrict access in Settings.'
+      ? 'This includes signed-in pages like email and banking. Block sensitive sites in Settings.'
       : '';
 }
 
@@ -135,123 +144,193 @@ function renderTab(tab, paired, access) {
   }
   section.hidden = false;
   el('site-name').textContent = tab.display;
+  el('site-name').title = tab.origin;
   section.querySelector('.site-icon').textContent = (tab.display || '?').replace(/^https?:\/\//, '')[0] || '?';
   const owner = el('tab-owner');
   const share = el('share');
   const allTabs = access.tabScope === 'all';
+  el('site-rule').hidden = tab.private;
   share.hidden = false;
-  if (tab.owner) {
+  if (tab.private || !tab.regular) {
+    owner.textContent = tab.private ? 'Private window · unavailable to agents' : 'Only regular tabs can be shared.';
+    share.hidden = true;
+  } else if (tab.owner) {
     owner.textContent = `Opened by ${tab.owner}`;
-    share.textContent = 'Take this tab back from the agent';
+    share.textContent = allTabs ? 'Return tab to regular access' : 'Take this tab back from the agent';
     share.dataset.action = 'release';
+  } else if (allTabs) {
+    owner.textContent = tab.site === 'ask' ? 'Your tab · agents must ask first' : 'Your tab · agents may use it';
+    share.hidden = true;
   } else if (tab.shared) {
     owner.textContent = 'Shared with your AI agents';
     share.textContent = 'Stop sharing this tab';
     share.dataset.action = 'unshare';
-  } else if (tab.private) {
-    owner.textContent = 'Private window: agents cannot use it';
-    share.hidden = true;
-  } else if (allTabs && tab.regular) {
-    owner.textContent = 'Your tab · agents may use it';
-    share.hidden = true;
   } else {
-    owner.textContent = 'Not shared with agents';
+    owner.textContent = tab.site === 'ask'
+      ? 'Not shared. Sharing also allows this site until you restart the browser.'
+      : 'Not shared with agents';
     share.textContent = 'Share this tab with agents';
     share.dataset.action = 'share';
   }
-  share.disabled = tab.site === 'blocked' || tab.site === 'builtin-blocked';
+  const blocked = tab.site === 'blocked' || tab.site === 'builtin-blocked';
+  if (blocked) {
+    owner.textContent = 'Blocked · agents cannot use this site';
+    if (share.dataset.action === 'share') share.hidden = true;
+  }
   const working = el('working');
   working.hidden = !tab.activity;
-  if (tab.activity) el('working-text').textContent = `${tab.activity.client} is working here · ${tab.activity.text}`;
+  if (tab.activity) {
+    working.dataset.busy = String(tab.activity.busy);
+    el('working-text').textContent = `${tab.activity.client} · ${tab.activity.text}`;
+  }
   const select = el('site-access');
   const askOption = select.querySelector('option[value="ask"]');
-  askOption.textContent = access.siteMode === 'all' ? 'Allowed (all websites)' : 'Ask first';
+  const defaultLabel = access.siteMode === 'all' ? 'Allowed (all websites)' : 'Ask first';
+  if (askOption.textContent !== defaultLabel) askOption.textContent = defaultLabel;
   const sessionOption = select.querySelector('option[value="session"]');
-  sessionOption.hidden = tab.site !== 'session';
-  if (tab.site === 'builtin-blocked') {
-    select.disabled = true;
-    owner.textContent = 'Browsers do not allow extensions on this page.';
-  } else {
-    select.disabled = false;
-    select.value = tab.site === 'all' ? 'ask' : tab.site;
-  }
+  sessionOption.hidden = access.siteMode === 'all' && tab.site !== 'session';
+  if (tab.site === 'builtin-blocked') owner.textContent = 'Browsers do not allow extensions on this page.';
+  if (!pendingControls.has(select)) showSiteChoice(select, tab.site);
 }
 
+function siteChoice(site) {
+  return site === 'all' ? 'ask' : site === 'builtin-blocked' ? 'blocked' : site;
+}
+
+function showSiteChoice(select, site) {
+  const value = siteChoice(site);
+  if (select.value !== value) select.value = value;
+  select.disabled = site === 'builtin-blocked';
+}
+
+// A poll started before a click must never overwrite the result of that click.
 async function refresh() {
-  if (busy) return;
+  const request = ++revision;
+  polling = true;
   try {
-    render(await send('get_state', { tabId }));
+    tabId ??= await currentTabId();
+    const state = await send('get_state', { tabId });
+    if (request !== revision) return;
+    const recovered = Boolean(el('status-error').textContent);
+    if (recovered) el('status-error').textContent = '';
+    if (recovered || JSON.stringify(state) !== JSON.stringify(last)) render(state);
   } catch (err) {
-    el('chip-text').textContent = 'Error';
-    el('pair-error').textContent = err.message;
+    if (request !== revision) return;
+    el('chip').dataset.tone = 'bad';
+    if (el('chip-text').textContent !== 'Error') el('chip-text').textContent = 'Error';
+    if (el('status-error').textContent !== err.message) el('status-error').textContent = err.message;
+  } finally {
+    if (request === revision) polling = false;
   }
 }
 
-el('code').addEventListener('input', (event) => {
-  const input = event.target;
-  input.value = formatCode(input.value);
-  el('pair-error').textContent = '';
+function pairError(message = '', invalid = false) {
+  if (el('pair-error').textContent !== message) el('pair-error').textContent = message;
+  codeInput.setAttribute('aria-invalid', String(invalid));
+}
+
+codeInput.addEventListener('input', () => {
+  // Preserve the caret when correcting a character in the middle of the code.
+  const before = codeInput.value.slice(0, codeInput.selectionStart);
+  const formatted = formatCode(codeInput.value);
+  if (formatted !== codeInput.value) {
+    codeInput.value = formatted;
+    const caret = formatCode(before).length;
+    codeInput.setSelectionRange(caret, caret);
+  }
+  pairError('');
+});
+
+codeInput.addEventListener('paste', (event) => {
+  if (!event.clipboardData || codeInput.readOnly) return;
+  const text = event.clipboardData.getData('text/plain').trim();
+  // Let the browser insert a short fragment if it fits without truncation.
+  const selected = codeInput.selectionEnd - codeInput.selectionStart;
+  if (/^[a-z0-9-]{1,7}$/i.test(text) && codeInput.value.length - selected + text.length <= codeInput.maxLength) return;
+  event.preventDefault();
+  const codes = text.match(/\b[a-z0-9]{4}\s*[-‐‑‒–—−]\s*[a-z0-9]{4}\b/gi) ?? [];
+  const candidate = codes.length === 1 ? codes[0] : /^[a-z0-9]{4}\s*[a-z0-9]{4}$/i.test(text) ? text : '';
+  const code = candidate.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!CODE.test(code)) {
+    // Do not leave an earlier valid code ready to submit after a failed paste.
+    codeInput.value = '';
+    pairError('Paste one pairing code, like ABCD-2345.', true);
+    return;
+  }
+  codeInput.value = formatCode(code);
+  pairError('');
 });
 
 el('pair-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const code = el('code').value.replace(/[^A-Z0-9]/gi, '');
-  if (code.length !== 8) {
-    el('pair-error').textContent = 'The code has 8 letters and digits, like ABCD-2345.';
+  if (codeInput.readOnly) return;
+  const code = codeInput.value.toUpperCase().replace('-', '');
+  if (!CODE.test(code)) {
+    pairError('Enter 8 characters like ABCD-2345. Codes never use I, L, O, 0 or 1.', true);
+    codeInput.focus();
     return;
   }
-  busy = true;
+  ++revision;
+  pairError('');
+  codeInput.readOnly = true;
   const button = el('pair-button');
   button.disabled = true;
   button.textContent = 'Pairing…';
   try {
     await send('pair', { code });
-    el('code').value = '';
-    el('pair-error').textContent = '';
+    codeInput.value = '';
   } catch (err) {
-    el('pair-error').textContent = err.message;
+    pairError(err.message);
   } finally {
-    busy = false;
+    await refresh();
+    codeInput.readOnly = false;
     button.disabled = false;
     button.textContent = 'Pair';
-    refresh();
+    if (document.activeElement === document.body || document.activeElement === codeInput) {
+      if (last?.paired) el('pause').focus();
+      else codeInput.select();
+    }
   }
 });
 
-el('retry').addEventListener('click', async () => {
-  el('retry').disabled = true;
+// Disable just the pending control so Pause is available even during a reconnect.
+async function act(control, type, args) {
+  if (control.disabled) return;
+  ++revision;
+  const focused = document.activeElement === control;
+  pendingControls.add(control);
+  control.disabled = true;
+  el('action-error').textContent = '';
   try {
-    render(await send('reconnect', { tabId }));
+    const result = await send(type, args);
+    if (type === 'set_site' && result && result.origin === last.tab?.origin && siteChoice(result.site) !== args.status) {
+      el('action-error').textContent = 'Another rule applies to this site. Review Access in Settings.';
+    }
+  } catch (err) {
+    el('action-error').textContent = err.message;
   } finally {
-    el('retry').disabled = false;
+    await refresh();
+    pendingControls.delete(control);
+    control.disabled = false;
+    // Restore the actual policy even when a failed save left get_state unchanged.
+    if (type === 'set_site' && last?.tab?.web) showSiteChoice(control, last.tab.site);
+    if (focused && document.activeElement === document.body) control.focus();
   }
+}
+
+el('retry').addEventListener('click', () => act(el('retry'), 'reconnect', { tabId }));
+
+el('pause').addEventListener('click', () => act(el('pause'), 'set_paused', { paused: !last.paused }));
+
+el('share').addEventListener('click', () => {
+  const action = el('share').dataset.action;
+  if (action === 'release') return act(el('share'), 'release_tab', { tabId });
+  return act(el('share'), 'share_tab', { tabId, share: action === 'share', origin: last.tab.origin });
 });
 
-el('pause').addEventListener('click', async () => {
-  const paused = el('pause').getAttribute('aria-checked') === 'true';
-  await send('set_paused', { paused });
-  refresh();
-});
-
-el('share').addEventListener('click', async () => {
-  const actionName = el('share').dataset.action;
-  try {
-    if (actionName === 'release') await send('release_tab', { tabId });
-    else await send('share_tab', { tabId, share: actionName === 'share' });
-  } catch (err) {
-    el('tab-owner').textContent = err.message;
-  }
-  refresh();
-});
-
-el('site-access').addEventListener('change', async (event) => {
+el('site-access').addEventListener('change', (event) => {
   if (!last?.tab) return;
-  try {
-    await send('set_site', { tabId, url: last.tab.url, status: event.target.value });
-  } catch (err) {
-    el('tab-owner').textContent = err.message;
-  }
-  refresh();
+  return act(event.target, 'set_site', { tabId, url: last.tab.url, status: event.target.value });
 });
 
 el('open-settings').addEventListener('click', (event) => {
@@ -271,12 +350,10 @@ el('notice-settings').addEventListener('click', async (event) => {
   await send('notice_dismiss').catch(() => {});
   openAccessSettings(event);
 });
-el('notice-dismiss').addEventListener('click', async () => {
-  await send('notice_dismiss').catch(() => {});
-  refresh();
-});
+el('notice-dismiss').addEventListener('click', () => act(el('notice-dismiss'), 'notice_dismiss'));
 
-tabId = await currentTabId();
 await refresh();
-setInterval(refresh, 1200);
-el('code').focus();
+setInterval(() => {
+  if (!polling && !codeInput.readOnly && !pendingControls.size) return refresh();
+}, 1200);
+if (!last?.paired) codeInput.focus();

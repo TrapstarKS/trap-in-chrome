@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { createFakeBrowser } from './fake-browser.mjs';
+import { EXT_ORIGIN, startHub, waitFor } from './helpers.mjs';
 
 const fake = createFakeBrowser();
 globalThis.browser = fake.api;
@@ -19,7 +20,7 @@ const OTHER = { id: 'session-b', label: 'Claude Code' };
 let paused = false;
 const state = new AgentState();
 await state.load();
-const sites = new SiteAccess(state);
+const sites = new SiteAccess(state, () => paused);
 const activity = new Activity({ state, sites, show: showIndicator, hide: hideIndicator, isPaused: () => paused });
 const tools = createTools({ state, sites, activity });
 const run = (name, args = {}, session = AGENT) => tools.run(session, name, args);
@@ -304,4 +305,198 @@ test('discarded tabs are loaded again before reading', async () => {
   const sleeping = fake.addTab(second.id, { url: 'https://sleepy.example/', discarded: true });
   const r = await run('read_page', { tabId: sleeping.id });
   assert.match(r.text, /Outline of https:\/\/sleepy\.example/);
+});
+
+test('the 500-rule limit counts distinct sites and rejects the entire edit', async () => {
+  const rules = Array.from({ length: 500 }, (_, i) => `site-${i}.example`);
+  for (const key of ['allowedSites', 'blockedSites']) {
+    const before = await updateSettings({ [key]: [...rules, 'SITE-1.EXAMPLE'] });
+    assert.deepEqual(before[key], rules);
+    await assert.rejects(updateSettings({ siteMode: 'ask', [key]: [...rules, 'extra.example'] }), /list is full.*500/);
+    assert.deepEqual(await getSettings(), before);
+  }
+});
+
+test('editing rules keeps legacy blocks and rejects invalid new rules', async () => {
+  fake.local.settings.blockedSites = ['old..example'];
+  await sites.setSiteStatus('https://new.example', 'blocked');
+  const settings = await getSettings();
+  assert.deepEqual(settings.blockedSites, ['old..example', 'https://new.example']);
+  await assert.rejects(updateSettings({ blockedSites: ['invalid rule'] }), /Enter a site/);
+  assert.deepEqual(await getSettings(), settings);
+});
+
+test('a full allow list leaves the prompt open for a temporary grant', async () => {
+  const allowedSites = Array.from({ length: 500 }, (_, i) => `site-${i}.example`);
+  await reset({ siteMode: 'ask', allowedSites });
+  const url = 'https://extra.example';
+  const pending = sites.ensureAllowed(state.session(AGENT), url);
+  const { id } = await waitFor(() => sites.pendingList()[0]);
+  await assert.rejects(sites.answer(id, 'always'), /allowed list is full/);
+  assert.equal(await sites.decision(url), 'ask');
+  assert.equal(await sites.answer(id, 'session'), true);
+  await pending;
+  assert.deepEqual((await getSettings()).allowedSites, allowedSites);
+  assert.equal(await sites.status(url), 'session');
+  state.revokeGrant(url);
+});
+
+test('Stop cancels permission checks during a read and rolls back an in-flight approval', async (t) => {
+  await reset({ siteMode: 'ask' });
+  const url = 'https://stopped.example';
+  const session = state.session(AGENT);
+  const checking = sites.ensureAllowed(session, url);
+  sites.cancelPending();
+  await assert.rejects(checking, /cancelled/);
+  assert.equal(fake.log.windowsCreated.length, 0);
+
+  const pending = assert.rejects(sites.ensureAllowed(session, url), /cancelled/);
+  const { id } = await waitFor(() => sites.pendingList()[0]);
+  const { set } = fake.api.storage.local;
+  t.mock.method(fake.api.storage.local, 'set', async (data) => {
+    await set(data);
+    if (data.settings?.allowedSites.includes(url)) sites.cancelPending();
+  });
+  const answer = sites.answer(id, 'always');
+  const edit = updateSettings({ tabPlacement: 'window' });
+  assert.equal(await answer, false);
+  await pending;
+  assert.deepEqual((await edit).allowedSites, []);
+  assert.equal(await sites.decision(url), 'ask');
+  assert.equal(await sites.answer(id, 'session'), false);
+  await updateSettings({ tabPlacement: 'current' });
+});
+
+test('a popup block cancels a shared prompt and refuses a queued approval', async () => {
+  await reset({ siteMode: 'ask' });
+  const origin = 'https://blocked.example';
+  const pending = [AGENT, OTHER].map((info) => assert.rejects(sites.ensureAllowed(state.session(info), origin), /no longer allowed/));
+  const { id } = await waitFor(() => sites.pendingList()[0]);
+  const block = sites.setSiteStatus(origin, 'blocked');
+  assert.equal(await sites.answer(id, 'always'), false);
+  await Promise.all([block, ...pending]);
+  assert.equal(fake.log.windowsCreated.length, 1);
+  assert.equal(sites.describe(id), null);
+  assert.equal(await sites.status(origin), 'blocked');
+  assert.deepEqual((await getSettings()).allowedSites, []);
+});
+
+test('closing a session invalidates its outstanding request even before its first tab opens', async () => {
+  await reset({ siteMode: 'ask' });
+  const session = state.session({ id: 'waiting' });
+  const pending = assert.rejects(sites.ensureAllowed(session, 'https://waiting.example'), /cancelled/);
+  const { id } = await waitFor(() => sites.pendingList()[0]);
+  const live = new Set([AGENT.id, OTHER.id]);
+  assert.deepEqual(state.sweepMissing(live, 0), []);
+  assert.deepEqual(state.sweepMissing(live, 60_000), [session.id]);
+  state.markClosed(session.id);
+  assert.equal(await sites.answer(id, 'session'), false);
+  await pending;
+  assert.throws(() => state.addTab(session, docs.id), /session has ended/);
+  assert.equal(state.ownerOf(docs.id), null);
+  assert.equal(await sites.status('https://waiting.example'), 'ask');
+});
+
+// Drive the actual background message handlers used by the options page, popup and Stop.
+async function send(type, data = {}, sender = {}) {
+  await import('../extension/src/background.js');
+  const { runtime } = fake.api;
+  const reply = await new Promise((resolve) => runtime.onMessage.emit({ type, ...data }, { id: runtime.id, ...sender }, resolve));
+  if (!reply.ok) throw new Error(reply.error);
+  return reply.result;
+}
+
+fake.api.alarms = { create() {}, onAlarm: { addListener() {} } };
+
+test('concurrent popup and settings edits preserve unrelated settings and rules', async () => {
+  await updateSettings({ blockedSites: ['keep.example', 'remove.example'] });
+  await Promise.all([
+    send('site_add', { list: 'blocked', pattern: 'a.example' }),
+    send('site_remove', { list: 'blocked', pattern: 'remove.example' }),
+    send('set_site', { url: 'https://b.example/path', status: 'blocked' }),
+    send('settings_set', { settings: { siteMode: 'ask' } }),
+    send('site_add', { list: 'blocked', pattern: 'c.example' }),
+  ]);
+  const settings = await getSettings();
+  assert.equal(settings.siteMode, 'ask');
+  assert.deepEqual(settings.blockedSites.sort(), ['a.example', 'c.example', 'https://b.example', 'keep.example']);
+});
+
+test('sharing a tab checks the current origin, window and site policy before granting access', async () => {
+  await reset({ siteMode: 'ask', tabScope: 'agent', blockedSites: ['mail.example.org'] });
+  const share = (tab, origin = new URL(tab.url).origin) => send('share_tab', { tabId: tab.id, share: true, origin });
+  await assert.rejects(share(secret), /regular/);
+  await assert.rejects(share(popupTab), /regular/);
+  await assert.rejects(share(mail), /Blocked/);
+  await assert.rejects(share(docs, 'https://old.example'), /site changed/);
+  assert.deepEqual((await send('settings_get')).grants, []);
+  const shared = await share(docs);
+  assert.equal(shared.shared, true);
+  assert.equal(shared.site, 'session');
+  await send('share_tab', { tabId: docs.id, share: false });
+  await send('grants_clear');
+});
+
+async function startBrowser(t) {
+  const { hub, port } = await startHub();
+  const Socket = globalThis.WebSocket;
+  globalThis.WebSocket = class extends Socket {
+    constructor(url) {
+      super(url, { headers: { origin: EXT_ORIGIN } });
+    }
+  };
+  t.after(async () => {
+    await send('forget_pairing');
+    globalThis.WebSocket = Socket;
+    await hub.close();
+  });
+  await reset({ siteMode: 'ask', port });
+  hub.registerSession(AGENT);
+  return hub;
+}
+
+test('blocking, Stop, session end and unpairing dismiss pending site requests', async (t) => {
+  const hub = await startBrowser(t);
+  await send('pair', { code: hub.createPairingCode().code });
+
+  const request = async (dismiss, error) => {
+    const call = hub.callBrowser({ session: AGENT, name: 'tab_open', args: { url: 'https://pending.example/' }, timeoutMs: 3000 });
+    const rejected = assert.rejects(call, error);
+    const { id } = await waitFor(async () => (await send('get_state')).pending[0]);
+    await dismiss();
+    await rejected;
+    assert.equal(await send('prompt_answer', { id, decision: 'always' }), false);
+    assert.deepEqual((await send('get_state')).pending, []);
+    assert.deepEqual((await getSettings()).allowedSites, []);
+  };
+  await request(() => send('site_add', { list: 'blocked', pattern: 'pending.example' }), /no longer allowed/);
+  await send('site_remove', { list: 'blocked', pattern: 'pending.example' });
+  await request(() => send('user_stop', {}, { tab: docs }), /cancelled/);
+  await send('set_paused', { paused: false });
+  await request(() => hub.unregisterSession(AGENT.id), /cancelled/);
+  hub.registerSession(AGENT);
+  await request(() => send('forget_pairing'), /disconnected/);
+  assert.equal(hub.store.list().length, 0);
+});
+
+test('forgetting during a pairing save prevents a late connection and credential write', async (t) => {
+  const hub = await startBrowser(t);
+  const saving = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { set } = fake.api.storage.local;
+  t.mock.method(fake.api.storage.local, 'set', async (data) => {
+    if (data.pairing) {
+      saving.resolve();
+      await resume.promise;
+    }
+    await set(data);
+  });
+  const pairing = send('pair', { code: hub.createPairingCode().code });
+  await saving.promise;
+  await send('forget_pairing');
+  resume.resolve();
+  await assert.rejects(pairing, /cancelled/);
+  assert.equal((await send('get_state')).paired, false);
+  await waitFor(() => hub.browsers.size === 0);
+  assert.equal(hub.store.list().length, 0);
 });
