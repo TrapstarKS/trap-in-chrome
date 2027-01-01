@@ -18,7 +18,33 @@ export const REF_PATTERN = /^[a-z0-9]{4}\.e\d{1,9}$/;
 const ALERTS = {
   type: 'string',
   enum: ['report', 'manual'],
-  description: 'Default report acknowledges synchronous top-page alert() messages during input and quotes them as untrusted text. Use manual to leave alerts to the user. Confirm and prompt always stay manual.',
+  description: 'Default report acknowledges synchronous top-page alert() messages during input and quotes them as untrusted text. Use manual to leave alerts to the user. Independent of dialogs.',
+};
+
+const DIALOGS = {
+  type: 'array',
+  minItems: 0,
+  maxItems: 8,
+  description:
+    'Ordered responses to synchronous top-page confirm() and prompt() calls during this input. Omit to leave them to the user. [] cancels and reports all. The first unexpected dialog and all later ones are canceled. Missing expected dialogs are reported.',
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: ['confirm', 'prompt'] },
+      action: { type: 'string', enum: ['accept', 'cancel'] },
+      message: { type: 'string', maxLength: 512, description: 'Require this exact, case-sensitive dialog message. Omit to match any message of this type.' },
+      text: { type: 'string', maxLength: 4096, description: 'Only for accepting a prompt. Omit to use its default. An empty string submits a blank answer. Never supply secrets.' },
+    },
+    required: ['type', 'action'],
+    dependentSchemas: {
+      text: {
+        type: 'object',
+        description: 'Use text only with type "prompt" and action "accept".',
+        properties: { type: { type: 'string', enum: ['prompt'] }, action: { type: 'string', enum: ['accept'] } },
+      },
+    },
+    additionalProperties: false,
+  },
 };
 
 const WAIT_STATE = {
@@ -257,6 +283,7 @@ export const TOOL_DEFINITIONS = [
         button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Default left.' },
         clickCount: { type: 'integer', minimum: 1, maximum: 3, description: '2 for double click. Default 1.' },
         alerts: ALERTS,
+        dialogs: DIALOGS,
         modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] } },
         waitFor: WAIT_FOR,
         tabId: TAB_ID,
@@ -272,7 +299,7 @@ export const TOOL_DEFINITIONS = [
     description: 'Moves the pointer over an element by ref or x/y, to reveal menus or tooltips driven by script.',
     inputSchema: {
       type: 'object',
-      properties: { ref: REF, x: { type: 'number' }, y: { type: 'number' }, alerts: ALERTS, tabId: TAB_ID },
+      properties: { ref: REF, x: { type: 'number' }, y: { type: 'number' }, alerts: ALERTS, dialogs: DIALOGS, tabId: TAB_ID },
       additionalProperties: false,
     },
     annotations: ACTION,
@@ -291,6 +318,7 @@ export const TOOL_DEFINITIONS = [
         mode: { type: 'string', enum: ['replace', 'append'], description: 'Default replace.' },
         submit: { type: 'boolean', description: 'Press Enter afterwards. Default false.' },
         alerts: ALERTS,
+        dialogs: DIALOGS,
         tabId: TAB_ID,
       },
       required: ['text'],
@@ -308,6 +336,7 @@ export const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         alerts: ALERTS,
+        dialogs: DIALOGS,
         fields: {
           type: 'array',
           minItems: 1,
@@ -345,6 +374,7 @@ export const TOOL_DEFINITIONS = [
         ref: { ...REF, description: 'Focus this element first.' },
         repeat: { type: 'integer', minimum: 1, maximum: 50, description: 'Repeat the sequence. Default 1.' },
         alerts: ALERTS,
+        dialogs: DIALOGS,
         waitFor: WAIT_FOR,
         tabId: TAB_ID,
       },
@@ -499,6 +529,7 @@ export const SERVER_INSTRUCTIONS = `Trap in Chrome lets you use the user's real,
 - By default the user grants every website and every regular tab, so you can read and act in tabs the user already has open. browser_status and tabs_list show the access the user chose; respect it.
 - To work on "this page", call read_page or get_text without tabId: with no current tab they use the tab in front of the user's window. Use tabs_list and tab_select (or tabId) to pick another tab. For new tasks, prefer tab_open so you do not navigate away from the user's page.
 - Use read_page or find to get element refs such as k3fz.e12, then click, type_text, fill_form, press_key or scroll. Refs belong to one page load: after navigation or reload, read the page again.
+- On click, hover, type_text, fill_form or press_key, use dialogs only for decisions the user authorized. Match the exact message when known. Never send secrets to prompts. If a dialog is unexpected or missing, check the page before proceeding. Never blindly retry an action.
 - read_page and get_text start with the main content. Pass region "all" for menus and sidebars. Use get_text grep to find lines, extract_links for link names and URLs, and screenshot when layout matters.
 - Many apps keep filters, dates and pages in the URL: when the user gives such a URL, navigate to it directly instead of clicking through the UI. Pages that render after load: pass waitFor to navigate, tab_open or click (for example a selector with minCount and stableMs) instead of guessing delays.
 - For tables, use extract_table: it waits for rows, scrolls lazy rows into view and follows pagination with pages.next.
@@ -523,12 +554,18 @@ export function validateArgs(schema, value, path = 'arguments') {
     for (const [key, v] of Object.entries(value)) {
       const prop = schema.properties && Object.hasOwn(schema.properties, key) && schema.properties[key];
       if (!prop) {
+        if (schema === DIALOGS.items) return `${path} allows only type, action, message and text`;
         if (schema.additionalProperties === false) return `${path}.${key} is not a known argument`;
         continue;
       }
       if (v === undefined) continue;
       const err = validateArgs(prop, v, `${path}.${key}`);
       if (err) return err;
+      const condition = schema.dependentSchemas?.[key];
+      if (condition) {
+        const error = validateArgs(condition, value, path);
+        if (error) return `${path}.${key} is not allowed here. ${condition.description ?? error}`;
+      }
     }
     return null;
   }
@@ -546,6 +583,7 @@ export function validateArgs(schema, value, path = 'arguments') {
   }
   if (type === 'string') {
     if (typeof value !== 'string') return `${path} must be a string`;
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${path} allows at most ${schema.maxLength} characters`;
     if (schema.enum && !schema.enum.includes(value)) return `${path} must be one of: ${schema.enum.join(', ')}`;
     return null;
   }
@@ -733,7 +771,8 @@ export function createTools({ bridge, version, env = process.env }) {
     }
     let result;
     try {
-      ({ result } = await bridge.call({ browserId, name, args: forward, timeoutMs: timeoutFor(name, forward) }));
+      const call = forward.dialogs === undefined ? { name, args: forward } : { name: 'dialog_input', args: { tool: name, args: forward } };
+      ({ result } = await bridge.call({ browserId, ...call, timeoutMs: timeoutFor(name, forward) }));
     } catch (err) {
       return errorResult(await explain(err));
     }
@@ -749,7 +788,9 @@ export function createTools({ bridge, version, env = process.env }) {
     return toMcpResult(result);
   }
 
-  async function browserStatus() {
+  async function browserStatus(args = {}) {
+    const invalid = validateArgs(defs.get('browser_status').inputSchema, args);
+    if (invalid) return errorResult(`Invalid arguments: ${invalid}`);
     let status;
     try {
       status = await bridge.status();

@@ -23,21 +23,21 @@
 | Firefox for desktop | 140+ (tested on 162). |
 | Operating systems | Tested on macOS and Linux (Firefox). Windows has not been tested. |
 
-Download the [0.4.0 release](https://github.com/TrapstarKS/trap-in-chrome/releases/tag/v0.4.0) for your browser and the matching MCP server. To build from source, run `npm run release` and use the archives in `dist/release/`.
+Download the [0.5.0 release](https://github.com/TrapstarKS/trap-in-chrome/releases/tag/v0.5.0) for your browser and the matching MCP server. To build from source, run `npm run release` and use the archives in `dist/release/`.
 
 Check your files against `SHA256SUMS.txt` before installing:
 
 ```sh
 shasum -a 256 *.zip                       # macOS
 sha256sum *.zip                            # Linux
-Get-FileHash .\trap-in-chrome-mcp-0.4.0.zip  # Windows PowerShell
+Get-FileHash .\trap-in-chrome-mcp-0.5.0.zip  # Windows PowerShell
 ```
 
 ## Install the extension
 
 ### Chrome, Edge, Brave
 
-1. Unzip `trap-in-chrome-chromium-0.4.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
+1. Unzip `trap-in-chrome-chromium-0.5.0.zip` into a folder you will keep, for example `~/Applications/trap-in-chrome`.
 2. Open `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`).
 3. Turn on **Developer mode**, click **Load unpacked** and select the folder.
 4. Pin **Trap in Chrome** from the puzzle-piece menu.
@@ -46,7 +46,7 @@ The browser asks for permission to "read and change all your data on all website
 
 ### Opera GX
 
-1. Unzip `trap-in-chrome-chromium-0.4.0.zip` into a folder you will keep.
+1. Unzip `trap-in-chrome-chromium-0.5.0.zip` into a folder you will keep.
 2. Open `opera://extensions`, turn on **Developer mode** and click **Load unpacked**.
 3. Pin the extension from the extensions button in the sidebar or toolbar.
 
@@ -54,14 +54,14 @@ The browser asks for permission to "read and change all your data on all website
 
 Firefox only installs extensions permanently when Mozilla has signed them.
 
-- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.4.0.zip`. The add-on stays until Firefox restarts.
+- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `trap-in-chrome-firefox-0.5.0.zip`. The add-on stays until Firefox restarts.
 - **Permanent install:** this release does not include a Mozilla-signed `.xpi`. Use the temporary installation above.
 
 The Firefox build uses Manifest V2 with a persistent background page. Firefox fully supports Manifest V2, and a persistent page keeps the local connection reliable.
 
 ## Install the MCP server
 
-Unzip `trap-in-chrome-mcp-0.4.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
+Unzip `trap-in-chrome-mcp-0.5.0.zip` to a permanent location. It creates a `trap-in-chrome-mcp` folder. To print a config with the absolute paths of your install, run:
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -161,7 +161,7 @@ The default config directory is `~/Library/Application Support/trap-in-chrome` o
 
 1. Start your AI app so it launches the server.
 2. Ask it to "check the browser status". The `browser_status` tool returns a code like `K7QM-3XPA`, valid for 10 minutes.
-3. Click the Trap in Chrome toolbar button, type or paste the code and press **Pair**. With 0.4.0, you can paste the entire reply when it contains one code.
+3. Click the Trap in Chrome toolbar button, type or paste the code and press **Pair**. You can paste the entire reply when it contains one code.
 
 The popup then shows **Connected** with the AI sessions that are using this browser and what each one is doing. Pairing is stored in the browser profile and in the server's config directory, so you only do it once.
 
@@ -278,7 +278,7 @@ Both reports omit pairing keys, install IDs and the hub secret. Logs and errors 
 
 **A click does nothing on a particular site.** Some sites ignore synthetic events. Ask the agent to try a different element, `press_key` with `Enter`, or coordinates from a screenshot.
 
-**"Tab did not respond… a dialog may be blocking it."** Check the tab for an open alert, confirmation, prompt or print dialog. Handle it in the browser and check whether the previous action already took effect before retrying. Synchronous top-page alerts during input are normally reported directly. See [alert handling](tools.md#acting) for exceptions and the manual option.
+**"Tab did not respond… a dialog may be blocking it."** Check the tab for an open alert, confirmation, prompt or print dialog. Handle it in the browser and check whether the previous action already took effect before retrying. For future actions, 0.5.0 can [answer expected confirmations and prompts](tools.md#acting) during the input that opens them. Install both components from the same build, restart the MCP client and reload existing tabs after updating.
 
 **Nothing happens after clicking Stop on a page.** Stop pauses all agents, in every tab. Turn **Agent control** back on in the popup to resume.
 

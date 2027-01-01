@@ -7,6 +7,21 @@ import { getSettings } from './store.js';
 import { getTab, groupTab, openAgentTab, settleTitle, tabLine, tabMeta, waitForComplete, waitForNavigation, watchActivity } from './tabs.js';
 
 const MAX_LISTED_TABS = 100;
+const DIALOG_TOOLS = new Set(['click', 'hover', 'type_text', 'fill_form', 'press_key']);
+
+function validateDialogs(tool, dialogs) {
+  if (!DIALOG_TOOLS.has(tool) || !Array.isArray(dialogs) || dialogs.length > 8) {
+    throw new ToolError('Pass up to 8 dialog responses on an input action.');
+  }
+  for (const d of dialogs) {
+    if (!d || !['confirm', 'prompt'].includes(d.type) || !['accept', 'cancel'].includes(d.action) ||
+        Object.keys(d).some((k) => !['type', 'action', 'message', 'text'].includes(k)) ||
+        (d.message !== undefined && (typeof d.message !== 'string' || d.message.length > 512)) ||
+        (d.text !== undefined && (d.type !== 'prompt' || d.action !== 'accept' || typeof d.text !== 'string' || d.text.length > 4096))) {
+      throw new ToolError('Invalid dialog response. Only accepted prompts can have text.');
+    }
+  }
+}
 /**
  * Total time extract_table may spend, all pages included. It stays below the server's wait for
  * one tool call (see server/src/tools.js timeoutFor), so pagination never runs on after the
@@ -270,6 +285,10 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
     const refs = [args.ref, ...(Array.isArray(args.fields) ? args.fields.map((f) => f?.ref) : [])].filter(Boolean);
     if (refs.length) await checkRefs(session, tab, refs);
     checkRunning(session);
+    if (args.dialogs !== undefined) {
+      timeoutMs = Math.min(timeoutMs ?? 15_000, ctx.deadline - Date.now());
+      if (timeoutMs <= 0) throw new ToolError('The input expired while waiting for the page. No input was sent.');
+    }
     const result = await runInPage(tab, cmd, { ...args, indicator: { client: session.label, action: ctx.text } }, timeoutMs, async () => {
       await confirmTarget(session, tab);
       if (await sites.decision(tab.url) !== 'allowed') throw new ToolError('Site access was revoked.');
@@ -310,23 +329,31 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
   /** Runs an action that may navigate or open tabs, then reports what happened. */
   async function act(session, ctx, tab, cmd, args, timeoutMs) {
     const watcher = watchActivity(tab.id);
+    const unknown = args.dialogs !== undefined
+      ? { isError: true, text: 'Navigation interrupted dialog reporting. The action may have run. Check the page before repeating it.' }
+      : null;
     let result;
     try {
       // A page that unloads mid-action never answers; treat a started navigation as completion.
       const call = page(tab, session, ctx, cmd, args, timeoutMs);
       call.catch(() => {});
       const verbs = { click: 'Clicked', type: 'Typed the text', fill: 'Filled the fields', keys: `Pressed ${args.keys}` };
-      const navigated = watcher.loadingStarted.then(() => sleep(1500)).then(() => ({ text: `${verbs[cmd] ?? 'Done'}; the page started navigating.` }));
+      const navigated = watcher.loadingStarted.then(() => sleep(1500)).then(() => unknown ?? { text: `${verbs[cmd] ?? 'Done'}; the page started navigating.` });
       result = await Promise.race([call, navigated]);
     } catch (err) {
       if (err.code === 'NAVIGATED') {
         const seen = await watcher.settle(200);
+        if (unknown) return unknown;
         return { text: `The action ran and the page navigated.${await reportNavigation(session, ctx, tab.id, seen, tab)}` };
       }
       watcher.stop();
       throw err;
     }
     let extra = '';
+    if (result.isError) {
+      watcher.stop();
+      return result;
+    }
     if (result.openUrl) {
       try {
         const target = url(result.openUrl);
@@ -426,7 +453,7 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
 
   /** Optional wait after an action, on the session's current tab (it may be a new tab). */
   async function afterAction(session, ctx, result, cond) {
-    if (!cond) return result;
+    if (!cond || result.isError) return result;
     try {
       const w = await tools.wait_for(session, cond, ctx);
       return { text: `${result.text} ${w.text}`, refs: w.refs };
@@ -914,32 +941,32 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
     async click(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
       const cond = waitArgs(args.waitFor);
-      const a = { ref: args.ref, button: args.button, clickCount: args.clickCount, modifiers: args.modifiers, alerts: args.alerts };
+      const a = { ref: args.ref, button: args.button, clickCount: args.clickCount, modifiers: args.modifiers, alerts: args.alerts, dialogs: args.dialogs };
       if (!args.ref && typeof args.x === 'number' && typeof args.y === 'number') Object.assign(a, toCssPoint(tab.id, args.x, args.y));
       return withFooter(session, ctx, await afterAction(session, ctx, await act(session, ctx, tab, 'click', a), cond), undefined);
     },
 
     async hover(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
-      const a = { ref: args.ref, alerts: args.alerts };
+      const a = { ref: args.ref, alerts: args.alerts, dialogs: args.dialogs };
       if (!args.ref && typeof args.x === 'number' && typeof args.y === 'number') Object.assign(a, toCssPoint(tab.id, args.x, args.y));
       return withFooter(session, ctx, await page(tab, session, ctx, 'hover', a), tab.id);
     },
 
     async type_text(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
-      return withFooter(session, ctx, await act(session, ctx, tab, 'type', { ref: args.ref, text: args.text, mode: args.mode, submit: args.submit, alerts: args.alerts }), undefined);
+      return withFooter(session, ctx, await act(session, ctx, tab, 'type', { ref: args.ref, text: args.text, mode: args.mode, submit: args.submit, alerts: args.alerts, dialogs: args.dialogs }), undefined);
     },
 
     async fill_form(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
-      return withFooter(session, ctx, await act(session, ctx, tab, 'fill', { fields: args.fields, alerts: args.alerts }), undefined);
+      return withFooter(session, ctx, await act(session, ctx, tab, 'fill', { fields: args.fields, alerts: args.alerts, dialogs: args.dialogs }), undefined);
     },
 
     async press_key(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
       const cond = waitArgs(args.waitFor);
-      const r = await act(session, ctx, tab, 'keys', { keys: args.keys, ref: args.ref, repeat: args.repeat ?? 1, alerts: args.alerts });
+      const r = await act(session, ctx, tab, 'keys', { keys: args.keys, ref: args.ref, repeat: args.repeat ?? 1, alerts: args.alerts, dialogs: args.dialogs });
       return withFooter(session, ctx, await afterAction(session, ctx, r, cond), undefined);
     },
 
@@ -1003,6 +1030,13 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
      * long tools finish a few seconds before it instead of working on after the caller gave up.
      */
     async run(sessionInfo, name, args = {}, { timeoutMs } = {}) {
+      if (name === 'dialog_input') {
+        validateDialogs(args?.tool, args?.args?.dialogs);
+        name = args.tool;
+        args = args.args;
+      } else if (args?.dialogs !== undefined) {
+        validateDialogs(name, args.dialogs);
+      }
       const fn = Object.hasOwn(tools, name) && tools[name];
       if (!fn) throw new ToolError(`Unknown tool ${name}. Update the extension and server to the same version.`);
       const session = state.session(sessionInfo);

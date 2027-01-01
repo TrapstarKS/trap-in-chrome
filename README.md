@@ -50,6 +50,8 @@ While an agent works in a tab, the page glows softly at the edges and a small pi
 
 ## Quick start
 
+Version 0.5.0 can answer JavaScript confirmations and prompts during input. Install its extension and MCP server together, restart your MCP client and reload open tabs after updating.
+
 You need **Node.js 22 or newer** (tested on 24) and a supported browser: Chrome or another Chromium browser 116+, or Firefox for desktop 140+.
 
 ### 1. Download
@@ -58,10 +60,10 @@ Download **one browser package** and **the MCP server** from the [latest release
 
 | File | For |
 | --- | --- |
-| [`trap-in-chrome-chromium-0.4.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/trap-in-chrome-chromium-0.4.0.zip) | Chrome, Opera GX and other Chromium browsers |
-| [`trap-in-chrome-firefox-0.4.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/trap-in-chrome-firefox-0.4.0.zip) | Firefox |
-| [`trap-in-chrome-mcp-0.4.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/trap-in-chrome-mcp-0.4.0.zip) | The MCP server (all platforms) |
-| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.4.0/SHA256SUMS.txt) | Checksums |
+| [`trap-in-chrome-chromium-0.5.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/trap-in-chrome-chromium-0.5.0.zip) | Chrome, Opera GX and other Chromium browsers |
+| [`trap-in-chrome-firefox-0.5.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/trap-in-chrome-firefox-0.5.0.zip) | Firefox |
+| [`trap-in-chrome-mcp-0.5.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/trap-in-chrome-mcp-0.5.0.zip) | The MCP server (all platforms) |
+| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/SHA256SUMS.txt) | Checksums |
 
 To verify just the files you downloaded, compare `shasum -a 256 *.zip` on macOS, `sha256sum *.zip` on Linux or `Get-FileHash *.zip` in PowerShell with the entries in `SHA256SUMS.txt`.
 
@@ -77,7 +79,7 @@ Then pin the extension so its toolbar button stays visible.
 
 ### 3. Add the MCP server to your AI app
 
-Unzip the MCP server archive to a permanent location. Run the following command to print a config with absolute paths. In 0.4.0, add `--json` for JSON alone or `--format codex` for Codex TOML.
+Unzip the MCP server archive to a permanent location. Run the following command to print a config with absolute paths. Add `--json` for JSON alone or `--format codex` for Codex TOML.
 
 ```sh
 node /path/to/trap-in-chrome-mcp/bin/trap-in-chrome-mcp.js config
@@ -106,7 +108,7 @@ More clients (VS Code, Codex) are covered in [docs/setup.md](docs/setup.md#mcp-c
 
 ### 4. Pair
 
-Ask your AI app to *check the browser status*. It calls `browser_status` and replies with a code such as `K7QM-3XPA`. Click the Trap in Chrome toolbar button and enter the code. In 0.4.0 you can paste the whole reply if it contains one pairing code. Pairing happens once per browser profile.
+Ask your AI app to *check the browser status*. It calls `browser_status` and replies with a code such as `K7QM-3XPA`. Click the Trap in Chrome toolbar button and enter the code. You can paste the whole reply if it contains one pairing code. Pairing happens once per browser profile.
 
 You can also pair from a terminal:
 
@@ -155,7 +157,7 @@ Some things never change with these settings:
 | `extract_links` | Lists link names, absolute URLs and clickable refs without visiting the destinations. Filters by text or origin and skips duplicates by default. |
 | `get_text` | Returns readable text of the main content as light Markdown, paginated, or only lines matching `grep`. |
 | `extract_table` | Reads a table or grid as JSON or CSV, with lazy rows, numbers and pagination. |
-| `click` | Clicks by ref or by screenshot coordinates. Reports how the control changed, new tabs and navigation. |
+| `click` | Clicks by ref or screenshot coordinates. Can answer expected JavaScript dialogs and report control changes, new tabs and navigation. |
 | `hover` | Sends pointer events to an element. |
 | `type_text` | Types into inputs, text areas and rich editors. |
 | `fill_form` | Sets many fields in one call: text, selects, checkboxes, radios, dates. |
@@ -166,6 +168,22 @@ Some things never change with these settings:
 | `batch` | Runs several steps in one call. Reuse refs from the last step (`$prev.0`) or an earlier one (`$step.1.0`). |
 
 Full parameters and examples: [docs/tools.md](docs/tools.md).
+
+### Answering confirmations and prompts
+
+With 0.5.0, the agent can answer a sequence of JavaScript dialogs as part of the input that opens them. For example, the following `click` confirms a rename and enters the new name.
+
+```json
+{
+  "ref": "k3fz.e12",
+  "dialogs": [
+    { "type": "confirm", "message": "Rename this list?", "action": "accept" },
+    { "type": "prompt", "message": "New name", "action": "accept", "text": "Weekend plans" }
+  ]
+}
+```
+
+Use `"action": "cancel"` to cancel either dialog. Responses expire with the input. Without `dialogs`, the user stays in control of confirmations and prompts. See [dialog handling](docs/tools.md#acting) for matching, cancellation and limits.
 
 ## How it works
 
@@ -198,7 +216,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Screenshots capture the visible viewport and bring the tab to the front of its window (with `focus: false` they refuse instead).
 - Tables whose rows are virtualized (rows are removed while scrolling) are read as far as they are in the page. `extract_table` marks the result incomplete when the grid advertises more rows (`aria-rowcount`, `aria-rowindex`); a grid that recycles rows without saying so cannot be detected.
 - `get_text` `grep` supports a regular-expression subset (no back-references or lookaround); see [docs/tools.md](docs/tools.md#get_text).
-- Input tools acknowledge synchronous `alert()` messages in the top page and report the text to your AI app. Pass [`alerts: "manual"`](docs/tools.md#acting) to handle them yourself. Confirmations, prompts, delayed alerts and dialogs already on screen still need your attention.
+- Input tools handle native JavaScript dialogs synchronously in the top page. They report `alert()` by default. Delayed dialogs, frames, saved function references and dialogs already on screen may still need your attention.
 - File uploads, downloads and browser UI are out of scope.
 - Firefox needs a signed build for permanent installs. The release archive can be loaded temporarily or submitted to addons.mozilla.org.
 - The extension is not yet in the Chrome Web Store or addons.mozilla.org.

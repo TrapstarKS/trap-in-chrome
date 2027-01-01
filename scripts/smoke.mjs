@@ -132,6 +132,8 @@ const isGlow = ([r, g, b]) => r > 200 && r - b > 60 && r - g > 40;
 // ---------------------------------------------------------------------------
 // Fixture site.
 
+const PROMPT_REPLY = 'Zoë 🦊';
+const PROMPT_DEFAULT = 'Guest 739';
 const PAGE = `<!doctype html><html><head><title>Trap Smoke Fixture</title>
 <style>body{font:16px system-ui;margin:24px} .tall{height:1800px} label{display:block;margin:6px 0}</style></head>
 <body>
@@ -153,6 +155,7 @@ const PAGE = `<!doctype html><html><head><title>Trap Smoke Fixture</title>
 <button id="later" type="button">Show message later</button>
 <button id="notify" type="button">Test alert</button>
 <button id="open-modal" type="button">Test modal</button>
+<button id="questions" type="button">Test questions</button>
 <dialog id="notice"><button autofocus>Close notice</button></dialog>
 <div id="out" role="status"></div>
 <div contenteditable="true" id="editor" aria-label="Rich editor"></div>
@@ -168,15 +171,36 @@ const PAGE = `<!doctype html><html><head><title>Trap Smoke Fixture</title>
 <script>
 const nativeAlert = window.alert, nativeConfirm = window.confirm, nativePrompt = window.prompt;
 let notifications = 0;
+let questionRuns = 0;
 const feedback = document.getElementById('feedback');
-document.getElementById('notify').addEventListener('click', () => {
-  const handled = window.alert !== nativeAlert;
-  // If a browser cannot install the helper, report that without blocking the test runner.
-  if (handled) alert('Saved #' + (++notifications));
+function reportDialogs(result) {
+  feedback.textContent = '';
   setTimeout(() => {
     const clean = window.alert === nativeAlert && window.confirm === nativeConfirm && window.prompt === nativePrompt;
-    feedback.textContent = (handled ? 'Reported ' : 'Manual ') + notifications + (clean ? ' restored' : ' leaked');
+    feedback.textContent = result + (clean ? ' restored' : ' leaked');
   }, 0);
+}
+// Never open a native dialog if the browser could not install the helper.
+document.getElementById('notify').addEventListener('click', () => {
+  const handled = window.alert !== nativeAlert;
+  if (handled) alert('Saved #' + (++notifications));
+  reportDialogs((handled ? 'Reported ' : 'Manual ') + notifications);
+});
+document.getElementById('questions').addEventListener('click', () => {
+  let decision = 'manual';
+  if (window.confirm !== nativeConfirm) {
+    const approved = confirm('Publish draft?');
+    decision = approved === true ? 'yes' : approved === false ? 'no' : 'invalid';
+  }
+  if (window.alert !== nativeAlert) alert('Draft checked');
+  let reply = 'manual';
+  if (window.prompt !== nativePrompt) {
+    const fallback = ${JSON.stringify(PROMPT_DEFAULT)};
+    const answer = decision === 'yes' ? prompt('Author?', fallback) : prompt('Author?');
+    const kinds = new Map([[null, 'cancel'], ['', 'empty'], [fallback, 'default'], [${JSON.stringify(PROMPT_REPLY)}, 'custom']]);
+    reply = kinds.get(answer) ?? 'invalid';
+  }
+  reportDialogs('Questions ' + (++questionRuns) + ' ' + decision + ' ' + reply);
 });
 const notice = document.getElementById('notice');
 document.getElementById('open-modal').addEventListener('click', () => {
@@ -1111,6 +1135,45 @@ async function main() {
           const feedback = await mcp.call('get_text');
           assert(feedback.text.split(expected).length === 2 && feedback.text.indexOf(expected) < feedback.text.indexOf('Smoke fixture'), feedback.text.slice(0, 500));
         }
+      });
+
+      const approve = { type: 'confirm', action: 'accept', message: 'Publish draft?' };
+      const decline = { type: 'confirm', action: 'cancel' };
+      const author = { type: 'prompt', action: 'accept', message: 'Author?' };
+      const custom = { ...author, text: PROMPT_REPLY };
+      let questionRuns = 0;
+      const questions = async (args, expected, shouldFail = false) => {
+        const r = await mcp.call(args.keys ? 'press_key' : 'click', { ref: ref(/button "Test questions"/), ...args });
+        const output = JSON.stringify(r);
+        assert(!output.includes(PROMPT_REPLY) && !output.includes(PROMPT_DEFAULT), 'Prompt reply or default exposed in the tool result');
+        assert(Boolean(r.isError) === shouldFail, r.text);
+        if (shouldFail) assert(/confirm|prompt/i.test(r.text), r.text);
+        else {
+          if (args.dialogs) assert(/confirm/i.test(r.text) && /prompt/i.test(r.text), r.text);
+          assert(r.text.includes('Draft checked') === (args.alerts !== 'manual'), r.text);
+        }
+        const feedback = await mcp.call('get_text');
+        // A validation error before dispatch must not pass on the previous click's feedback.
+        const status = 'Questions ' + (++questionRuns) + ' ' + expected + ' restored';
+        assert(!feedback.isError && feedback.text.includes(status), `Expected "${status}", got ${feedback.text.slice(0, 160)}`);
+      };
+
+      await check('click and Enter answer chained dialogs independently of alert handling', async () => {
+        await questions({ dialogs: [approve, custom] }, 'yes custom');
+        await questions({ keys: 'Enter', alerts: 'manual', dialogs: [approve, author] }, 'yes default');
+        await questions({ dialogs: [approve, { ...author, text: '' }] }, 'yes empty');
+        await questions({ dialogs: [decline, author] }, 'no empty');
+        await questions({ dialogs: [decline, { type: 'prompt', action: 'cancel' }] }, 'no cancel');
+      });
+
+      await check('unexpected dialogs cancel remaining answers and unused answers report an error', async () => {
+        await questions({ dialogs: [] }, 'no cancel', true);
+        await questions({ dialogs: [approve] }, 'yes cancel', true);
+        await questions({ dialogs: [approve, { ...custom, message: 'author?' }] }, 'yes cancel', true);
+        await questions({ dialogs: [{ ...approve, message: 'publish draft?' }, custom] }, 'no cancel', true);
+        await questions({ keys: 'Enter', dialogs: [custom, custom] }, 'no cancel', true);
+        await questions({ dialogs: [approve, author, custom] }, 'yes default', true);
+        await questions({}, 'manual manual');
       });
 
       await check('Escape honors cancellation before closing a modal dialog', async () => {

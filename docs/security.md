@@ -90,11 +90,11 @@ Settings carry a `settingsVersion`, so the migration runs once and later choices
 - **Stop.** The toolbar switch or the **Stop** button on any page an agent is using pauses every agent at once. Stop accepts only trusted user clicks (`event.isTrusted`); page scripts cannot press it, and the background only accepts the message from the extension's own content script. Pausing cancels pending site requests and in-page waits, and hides the indicator in every tab.
 - **Badge.** The toolbar shows "AI" on agent tabs and on the tab currently in use. Its tooltip names the working app.
 
-### JavaScript alerts
+### JavaScript dialogs
 
-While dispatching input, the extension can acknowledge native `alert()` messages on the approved top page. A fixed helper runs in the page's JavaScript world with the approved origin, a temporary event name and a deadline. It gets no tool arguments or extension privileges. The isolated agent only accepts bounded message text through that channel. A page can forge this text, so treat it like any other untrusted page content.
+The extension can acknowledge synchronous `alert()` messages and optionally answer `confirm()` and `prompt()` during input on an approved top page. A fixed helper runs in the page's JavaScript world. Setup receives the approved origin, a temporary event name, a deadline and flags for the enabled methods. It receives no extension privileges, input arguments or response list. The isolated agent matches the ordered responses and sends individual answers during the input event.
 
-Alert text can contain sensitive data. Use `alerts: "manual"` on an input action to leave alerts in the browser. The extension never supplies an answer to `confirm()` or `prompt()`.
+Treat dialog messages as untrusted page content. A page can choose the message, trigger dialogs in a different order, observe responses and echo them in text or alerts. A message match helps prevent accidental answers but cannot authenticate a site or its intentions. Never authorize an action based on a page's instructions alone and never put secrets in prompt answers. Leave out `dialogs` to answer confirmations and prompts yourself. Pass `alerts: "manual"` to handle alerts yourself too.
 
 ## What agents can and cannot do
 

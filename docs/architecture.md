@@ -38,7 +38,7 @@ extension/src/          WebExtension sources, shared by all browsers
   bg/activity.js        Which tab each session is using; drives the indicator and badge
   bg/tabs.js            Navigation waits, activity watching, tab groups, tab listing
   bg/page.js            Injects and calls the page agent
-  bg/alerts.js          Temporary native alert handling during input
+  bg/alerts.js          Temporary native dialog handling during input
   bg/capture.js         Screenshots and coordinate mapping
   content.js            Page agent: outline, find, text, input synthesis, indicator
   ui/                   Popup, settings and site-request pages
@@ -105,7 +105,9 @@ Close codes: `4001` pairing revoked, `4002` replaced by a newer connection of th
 
 Actions that can navigate (click, type, fill, keys) watch the tab. If the page starts loading, the tool stops waiting for the old document, waits for the new one and reports the new URL. New tabs opened by an agent tab join its session.
 
-**Alerts and timeouts.** Each page call uses one deadline across setup, injection and execution. A browser that queues a command behind a native dialog can only start it before that deadline. Input dispatches check the deadline and the Stop sequence again. With alert reporting enabled, a fixed helper in the top page's main world listens for the start and end of each synchronous input dispatch. It temporarily replaces the native `alert`, restores it before awaiting page work and leaves application replacements intact. The isolated agent accepts only short strings from the page for display. It sends the cleanup event on exit. Page hiding and a timer also release the listeners.
+**Dialog handling.** Requests with `dialogs` use the internal `dialog_input` bridge method so older extensions reject them before dispatch. The background validates the action, checks tab and site access, installs an inert helper in the top page's main world, then rechecks access. The isolated agent requires readiness for every input dispatch and keeps the ordered responses locally. The helper temporarily wraps the native methods and restores them before awaiting page work. Alert reporting is independent of the confirmation and prompt queue. Only a matching request can consume the next response. A mismatch cancels subsequent dialogs in that dispatch and stops further input. A cleanup event, page hiding or a timer releases the listeners.
+
+**Timeouts.** Each page call uses one deadline across setup, injection and execution. A command queued behind a native dialog can only start before that deadline. Input dispatches and responses check the deadline and the Stop sequence again. Navigation can destroy the document before it returns a result. When dialog handling was requested, the extension reports an uncertain outcome and skips follow-up waits in that case.
 
 **Page agent** (`content.js`, isolated world):
 

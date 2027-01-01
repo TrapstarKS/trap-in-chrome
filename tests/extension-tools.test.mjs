@@ -48,6 +48,53 @@ beforeEach(async () => {
   fake.log.agent.length = 0;
 });
 
+test('dialog_input preserves access and only forwards valid plans to the intended action', async (t) => {
+  const scripted = fake.api.scripting.executeScript;
+  const setup = [];
+  t.mock.method(fake.api.scripting, 'executeScript', async (o) => {
+    if (o.world !== 'MAIN') return scripted(o);
+    setup.push(o);
+    return [{ result: true }];
+  });
+  const plan = [{ type: 'prompt', action: 'accept', text: 'private reply', message: 'Try this?' }];
+  const call = (tool, tabId = report.id, dialogs = plan) => run('dialog_input', {
+    tool, args: { tabId, dialogs, ref: 'ab12.e1', keys: 'Enter', text: 'field', fields: [] },
+  });
+  await assert.rejects(call('tab_close'), /input action/);
+  await assert.rejects(call('click', report.id, [{ ...plan[0], action: 'cancel' }]), /Invalid dialog/);
+  await updateSettings({ blockedSites: ['reports.example.com'] });
+  await assert.rejects(call('click'), /blocked/);
+  await updateSettings({ blockedSites: [], tabScope: 'agent' });
+  await assert.rejects(call('click'), /share/);
+  assert.equal(setup.length, 0);
+  await updateSettings({ tabScope: 'all' });
+  fake.hooks.agent = (cmd) => cmd === 'indicator' ? undefined : { text: 'OK' };
+  for (const [tool, command] of Object.entries({ click: 'click', hover: 'hover', type_text: 'type', fill_form: 'fill', press_key: 'keys' })) {
+    const r = await call(tool);
+    assert.match(r.text, /^OK/);
+    const sent = fake.log.agent.find((e) => e.cmd === command);
+    assert.deepEqual(sent.args.dialogs, plan);
+    assert.doesNotMatch(JSON.stringify(sent.args.indicator), /private reply|Try this/);
+  }
+  assert.equal(setup.length, 5);
+  assert.doesNotMatch(JSON.stringify(setup), /private reply|Try this/);
+});
+
+test('a navigation that loses the page response never claims the dialog was answered or runs waitFor', async (t) => {
+  const scripted = fake.api.scripting.executeScript;
+  t.mock.method(fake.api.scripting, 'executeScript', async (o) => {
+    if (o.world === 'MAIN') return [{ result: true }];
+    if (o.args?.[0] === 'click') throw new Error('Frame with ID 0 was removed');
+    return scripted(o);
+  });
+  const r = await run('dialog_input', { tool: 'click', args: {
+    tabId: report.id, ref: 'ab12.e1', dialogs: [{ type: 'confirm', action: 'accept' }], waitFor: { text: 'Saved' },
+  } });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /Navigation interrupted dialog reporting/);
+  assert.equal(fake.log.agent.some((e) => e.cmd === 'wait'), false);
+});
+
 test('a plain delay or a delay before a condition stops on pause', async () => {
   const delay = run('wait_for', { seconds: 1 });
   const beforeRead = run('wait_for', { seconds: 1, text: 'Ready', tabId: report.id });

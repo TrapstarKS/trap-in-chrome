@@ -9,6 +9,9 @@ function contentEntry(cmd, args, approvedOrigin, deadline, channel) {
   if (location.origin !== approvedOrigin) return { error: 'The site changed. Retry the tool to check site access.' };
   const agent = globalThis.__trapInChrome;
   if (!agent) return { __notInjected: true };
+  if (args.dialogs !== undefined && (!channel || agent.supportsDialogs !== true)) {
+    return { error: 'This tab cannot handle dialog responses. Reload it after updating the extension. No input was sent.' };
+  }
   return agent.run(cmd, args, { deadline, channel });
 }
 
@@ -53,12 +56,14 @@ export async function runInPage(tab, cmd, args = {}, timeoutMs = 15_000, recheck
   }
   try {
     let channel = null;
-    if (INPUTS.has(cmd) && args.alerts !== 'manual') {
+    const dialogs = args.dialogs !== undefined;
+    if (INPUTS.has(cmd) && (dialogs || args.alerts !== 'manual')) {
       const id = crypto.randomUUID();
-      // Older engines or a page-provided alert may not support the helper.
-      // The original dialog stays under user control in that case.
-      const ready = await run({ world: 'MAIN', func: armAlerts, args: [origin, id, deadline] })
+      const setup = [origin, id, deadline];
+      if (dialogs) setup.push({ dialogs: true, report: args.alerts !== 'manual' });
+      const ready = await run({ world: 'MAIN', func: armAlerts, args: setup })
         .catch((e) => { if (e.code === 'TIMEOUT') throw e; return false; });
+      if (dialogs && ready !== true) throw new ToolError('Cannot prepare native confirm and prompt handling on this page. No input was sent.');
       if (ready === true) channel = id;
       await recheck?.();
     }

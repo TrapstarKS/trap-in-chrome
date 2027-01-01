@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { sessionDisplayName, shortSessionId } from '../server/src/client-name.js';
 import { checkScreenshotName } from '../server/src/screenshot-file.js';
-import { createTools, timeoutFor, toMcpResult, TOOL_DEFINITIONS, validateArgs } from '../server/src/tools.js';
+import { createTools, SERVER_INSTRUCTIONS, timeoutFor, toMcpResult, TOOL_DEFINITIONS, validateArgs } from '../server/src/tools.js';
 import { shortSessionId as extensionShortId } from '../extension/src/lib/policy.js';
 import { tempDir } from './helpers.mjs';
 
@@ -34,6 +34,104 @@ function fakeBridge(answer, { sessions = [], browsers = [{ id: 'browser-1', labe
 
 const textOf = (r) => r.content.filter((c) => c.type === 'text').map((c) => c.text).join('');
 const TAB = (url, title = 'Shop') => ({ id: 7, title, url });
+
+test('only the five input tools offer ordered dialog plans, independently of alerts', async () => {
+  const bridge = fakeBridge(() => ({ text: 'Done.' }));
+  const tools = createTools({ bridge, version: 'test' });
+  const inputs = {
+    click: { ref: 'ab12.e3', waitFor: { text: 'Ready', timeout: 30 } },
+    hover: { x: 42, y: 39 },
+    type_text: { text: 'Name' },
+    fill_form: { fields: [{ ref: 'ab12.e7', value: true }] },
+    press_key: { keys: 'Enter' },
+  };
+  assert.deepEqual(TOOL_DEFINITIONS.filter((d) => d.inputSchema.properties.dialogs).map((d) => d.name), Object.keys(inputs));
+  assert.equal(tools.has('dialog_input'), false);
+  assert.match(SERVER_INSTRUCTIONS, /dialogs only for decisions the user authorized/);
+  assert.match(SERVER_INSTRUCTIONS, /Never blindly retry/);
+  const plan = [
+    { type: 'confirm', action: 'accept', message: 'Continue?' },
+    { type: 'confirm', action: 'cancel', message: '' },
+    { type: 'prompt', action: 'cancel' },
+    { type: 'prompt', action: 'accept' },
+    { type: 'prompt', action: 'accept', text: '' },
+    { type: 'prompt', action: 'accept', text: '  Case matters  ' },
+    { type: 'prompt', action: 'accept', message: 'x'.repeat(512), text: 'y'.repeat(4096) },
+    { type: 'confirm', action: 'cancel' },
+  ];
+  for (const [tool, input] of Object.entries(inputs)) {
+    for (const options of [{}, { dialogs: [] }, { alerts: 'manual', dialogs: plan }, { alerts: 'report', dialogs: plan }]) {
+      const args = { ...input, ...options };
+      const result = await tools.get(tool).handler(args);
+      assert.equal(result.isError, false, textOf(result));
+      const call = bridge.calls.at(-1);
+      assert.equal(call.name, options.dialogs ? 'dialog_input' : tool);
+      assert.deepEqual(call.args, options.dialogs ? { tool, args } : args);
+      assert.equal(call.timeoutMs, timeoutFor(tool, args));
+    }
+  }
+});
+
+test('invalid dialog plans never reach the bridge or echo supplied content', async () => {
+  const bridge = fakeBridge(() => ({ text: 'Unexpected call' }));
+  const tools = createTools({ bridge, version: 'test' });
+  const prompt = { type: 'prompt', action: 'accept', text: 'PRIVATE' };
+  const invalid = [
+    null, false, 'PRIVATE', prompt, [null], [[]], [{}], Array(9).fill(prompt),
+    [{ type: 'confirm' }], [{ action: 'cancel' }],
+    [{ ...prompt, type: 'PRIVATE' }], [{ ...prompt, action: 'PRIVATE' }],
+    [{ ...prompt, type: 'confirm' }], [{ ...prompt, action: 'cancel' }],
+    [{ type: 'confirm', action: 'cancel', text: '' }],
+    [{ ...prompt, text: null }], [{ ...prompt, message: 123 }],
+    [{ ...prompt, message: 'PRIVATE'.padEnd(513) }], [{ ...prompt, text: 'PRIVATE'.padEnd(4097) }],
+    [prompt, { ...prompt, PRIVATE: true }], [{ ...prompt, constructor: 'PRIVATE' }],
+  ];
+  for (const dialogs of invalid) {
+    const args = { ref: 'ab12.e3', dialogs };
+    const direct = await tools.get('click').handler(args);
+    const batch = await tools.get('batch').handler({ steps: [{ tool: 'click', args }, { tool: 'read_page' }] });
+    for (const result of [direct, batch]) {
+      assert.equal(result.isError, true);
+      assert.match(textOf(result), /Invalid arguments: arguments\.dialogs/);
+      assert.doesNotMatch(textOf(result), /PRIVATE/);
+    }
+    assert.match(textOf(batch), /Stopped after step 1 failed/);
+  }
+  for (const tool of ['browser_status', 'read_page', 'scroll', 'navigate']) {
+    assert.equal((await tools.get(tool).handler({ dialogs: [] })).isError, true);
+  }
+  assert.deepEqual(bridge.calls, []);
+});
+
+test('batch resolves refs but leaves dialog messages and prompt text literal and honors stopOnError', async () => {
+  const bridge = fakeBridge(() => ({ text: 'Done.', refs: ['ab12.e3'] }));
+  const batch = createTools({ bridge, version: 'test' }).get('batch').handler;
+  const dialogs = [{ type: 'prompt', action: 'accept', message: '$step.1.0', text: '$prev.0' }];
+  const result = await batch({
+    steps: [
+      { tool: 'find', args: { query: 'Save' } },
+      { tool: 'click', args: { ref: '$prev.0', dialogs: structuredClone(dialogs) } },
+      { tool: 'hover', args: { ref: '$step.1.0', dialogs: [{ type: 'confirm', action: 'accept', text: 'PRIVATE' }] } },
+      { tool: 'read_page' },
+    ],
+    stopOnError: false,
+  });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /Step 2 \(click\)/);
+  assert.match(textOf(result), /Step 3 \(hover\) failed/);
+  assert.doesNotMatch(textOf(result), /PRIVATE|dialog_input/);
+  assert.deepEqual(bridge.calls.map((c) => c.name), ['find', 'dialog_input', 'read_page']);
+  assert.deepEqual(bridge.calls[1].args, { tool: 'click', args: { ref: 'ab12.e3', dialogs } });
+});
+
+test('a legacy extension rejecting dialog_input never receives a fallback action', async () => {
+  const bridge = fakeBridge(() => { throw new Error('Unknown tool dialog_input. Update the extension.'); });
+  const click = createTools({ bridge, version: 'test' }).get('click').handler;
+  const result = await click({ ref: 'ab12.e3', dialogs: [] });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /Update the extension/);
+  assert.deepEqual(bridge.calls.map((c) => c.name), ['dialog_input']);
+});
 
 test('browser_status probes only the browser it reported as connected', async () => {
   const bridge = fakeBridge(() => ({ text: 'Tabs' }));

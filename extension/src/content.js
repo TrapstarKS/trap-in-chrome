@@ -2086,7 +2086,7 @@
         const ev = new MouseEvent('click', mouseInit(cx, cy, { button: 0, buttons: 0, detail: i, ...flags }));
         Object.defineProperty(ev, '__trapClick', { value: true });
         try {
-          el.dispatchEvent(ev);
+          send(() => el.dispatchEvent(ev));
         } finally {
           if (intercept) window.removeEventListener('click', intercept);
         }
@@ -2630,16 +2630,16 @@
     if (printable && !prevented && focused() === target) {
       checkKeyTarget(target, press);
       const kp = new KeyboardEvent('keypress', { ...init, charCode: press.char.charCodeAt(0) });
-      target.dispatchEvent(kp);
+      send(() => target.dispatchEvent(kp));
       prevented = kp.defaultPrevented;
     }
     let effect = '';
     if (!prevented && focused() === target) {
       checkKeyTarget(target, press);
       if (dialog) {
-        if (dialog.isConnected && dialog.open && dialogForEscape(target) === dialog) requestEscapeClose(dialog);
+        if (dialog.isConnected && dialog.open && dialogForEscape(target) === dialog) send(() => requestEscapeClose(dialog));
       } else {
-        effect = await defaultAction(press, target);
+        effect = await send(() => defaultAction(press, target));
       }
     }
     send(() => focused()?.dispatchEvent(new KeyboardEvent('keyup', init)));
@@ -3740,42 +3740,112 @@
     ping: () => ({ ok: true }),
   };
 
-  // A channel belongs to one command. Page messages can only add bounded
-  // display text, never refs, commands or authorization decisions.
-  function inputScope(channel, deadline) {
+  function inputScope(channel, deadline, dialogs) {
     const seq = indicator.stopSeq;
     const messages = [];
+    const decisions = [];
     let count = 0;
+    let next = 0;
+    let failure = '';
+    let active = false;
+    let replying = false;
+
     function receive(event) {
       if (typeof event.detail !== 'string') return;
       if (++count <= 3) messages.push(JSON.stringify(truncate(event.detail.slice(0, 512), 300)));
     }
+
+    function interrupted() {
+      if (indicator.stopSeq !== seq) return 'The user paused all agents.';
+      if (Date.now() >= deadline) return 'The action expired. Check the page before retrying.';
+      return failure;
+    }
+
+    function respond(event) {
+      if (!active || replying || failure) return;
+      const type = event.type === channel + ':confirm' ? 'confirm' : 'prompt';
+      const message = event.detail;
+      const label = type + ' ' + (typeof message === 'string'
+        ? JSON.stringify(message.length > 512 ? message.slice(0, 512) + '…' : message)
+        : '(non-text message)');
+      const rule = dialogs[next];
+      failure = interrupted();
+      if (failure) return;
+      if (!rule || rule.type !== type || typeof message !== 'string' ||
+          (rule.message !== undefined && rule.message !== message)) {
+        failure = 'Unexpected ' + label + ' canceled. Remaining dialog responses were discarded. Check the page before repeating the action.';
+        return;
+      }
+      next++;
+      const accept = rule.action === 'accept';
+      decisions.push(label + (accept ? ' accepted' : ' canceled'));
+      if (!accept) return;
+      const detail = type === 'prompt' && rule.text !== undefined ? 'text:' + rule.text : 'accept';
+      replying = true;
+      try {
+        window.dispatchEvent(new CustomEvent(channel + ':answer', { detail }));
+      } finally {
+        replying = false;
+      }
+    }
+
     function send(fn) {
-      if (indicator.stopSeq !== seq) throw new AgentError('The user paused all agents.');
-      if (Date.now() >= deadline) throw new AgentError('The action expired. Check the page before retrying.');
-      if (!channel) return fn();
+      const problem = interrupted();
+      if (problem) throw new AgentError(problem);
+      if (active) return fn(); // A synchronous event may send another, such as keyup.
+      if (!channel) {
+        if (dialogs) throw new AgentError('Dialog handling is unavailable. No input was sent.');
+        return fn();
+      }
+      let ready = false;
+      const armed = () => { ready = true; };
       window.addEventListener(channel, receive);
+      if (dialogs) window.addEventListener(channel + ':ready', armed);
       try {
         window.dispatchEvent(new Event(channel + ':start'));
-        // Intentionally do not await. Restore alert before any asynchronous work.
+        if (dialogs) {
+          if (!ready) throw new AgentError('Dialog handling became unavailable. Input stopped. Check the page before retrying.');
+          window.addEventListener(channel + ':confirm', respond);
+          window.addEventListener(channel + ':prompt', respond);
+        }
+        active = true;
         return fn();
       } finally {
+        active = false;
         window.removeEventListener(channel, receive);
+        if (dialogs) {
+          window.removeEventListener(channel + ':ready', armed);
+          window.removeEventListener(channel + ':confirm', respond);
+          window.removeEventListener(channel + ':prompt', respond);
+        }
         window.dispatchEvent(new Event(channel + ':end'));
       }
     }
+
     function note() {
-      if (!count) return '';
-      const more = count > messages.length ? ' (+' + (count - messages.length) + ' more)' : '';
-      return '\nPage alert' + (count === 1 ? '' : 's') + ' acknowledged: ' + messages.join(', ') + more;
+      const lines = [];
+      if (count) {
+        const more = count > messages.length ? ' (+' + (count - messages.length) + ' more)' : '';
+        lines.push('Page alert' + (count === 1 ? '' : 's') + ' acknowledged: ' + messages.join(', ') + more);
+      }
+      if (decisions.length) lines.push('Page dialogs: ' + decisions.join(', ') + '.');
+      return lines.length ? '\n' + lines.join('\n') : '';
     }
-    return { send, note };
+
+    function verify() {
+      const problem = dialogs && interrupted();
+      if (problem) throw new AgentError(problem);
+      if (dialogs && next < dialogs.length) {
+        throw new AgentError('The action ran, but expected ' + dialogs[next].type + ' dialog #' + (next + 1) + ' did not appear. Check the page before repeating the action.');
+      }
+    }
+    return { send, note, verify };
   }
 
   async function run(cmd, args = {}, { channel = null, deadline = Infinity } = {}) {
     const fn = COMMANDS[cmd];
     if (!fn) return { error: `Unknown page command ${cmd}` };
-    const input = inputScope(channel, deadline);
+    const input = inputScope(channel, deadline, args.dialogs);
     const show = Boolean(args.indicator) && cmd !== 'indicator' && cmd !== 'indicatorState';
     try {
       if (show) {
@@ -3783,6 +3853,7 @@
         setIndicator({ state: 'busy', client: args.indicator.client, action: describeAction(cmd, args, args.indicator.action || 'Working') });
       }
       const result = (await fn(args, input.send)) ?? {};
+      input.verify();
       if (channel && typeof result.text === 'string') result.text += input.note();
       // The document tag lets the background tell refs of this page load from others.
       if (typeof result === 'object' && cmd !== 'indicator' && cmd !== 'indicatorState') result.doc = DOC_TAG;
@@ -3797,7 +3868,7 @@
   }
 
   Object.defineProperty(globalThis, '__trapInChrome', {
-    value: Object.freeze({ run, version: '0.4.0', _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState, compileGrep, directionCue, separateChange, docTag: DOC_TAG } }),
+    value: Object.freeze({ run, version: '0.5.0', supportsDialogs: true, _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState, compileGrep, directionCue, separateChange, docTag: DOC_TAG } }),
     configurable: false,
     enumerable: false,
     writable: false,

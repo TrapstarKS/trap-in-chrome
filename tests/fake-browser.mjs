@@ -72,6 +72,7 @@ export function createFakeBrowser() {
   /** The page agent answering commands from the background. */
   function agentFor(tabId) {
     return {
+      supportsDialogs: true,
       run(cmd, args = {}) {
         const t = tabs.get(tabId);
         log.agent.push({ tabId, cmd, args: clone(args) });
@@ -92,7 +93,7 @@ export function createFakeBrowser() {
   const api = {
     runtime: {
       id: 'test-extension',
-      getManifest: () => ({ version: '0.4.0' }),
+      getManifest: () => ({ version: '0.5.0' }),
       getURL: (p = '') => `chrome-extension://test-extension/${p}`,
       onMessage: event(),
       onInstalled: event(),

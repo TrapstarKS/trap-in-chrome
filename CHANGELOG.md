@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2027-01-01)
+
+- `click`, `hover`, `type_text`, `fill_form` and `press_key` can [answer native JavaScript dialogs](docs/tools.md#acting) during input. Accept or cancel a confirmation, send text, accept a prompt's default or cancel it. Omit `dialogs` for manual control.
+- Responses apply to one action and can require an exact message. Unexpected dialogs cancel and discard the remaining responses. Results report decisions without copying prompt answers or defaults into the dialog summary.
+- Both components must support dialog responses. Older extensions reject requests with plans before acting. No browser permissions or dependencies were added.
+
 ## 0.4.0 (2026-12-31)
 
 Use the 0.4.0 extension and MCP server together. This version keeps the existing access defaults and adds no browser permissions or dependencies.
