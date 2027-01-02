@@ -10,7 +10,7 @@ const tab = { id: 12, url: origin + '/notes' };
 const channel = 'random-event-id';
 const source = readFileSync(new URL('../extension/src/content.js', import.meta.url), 'utf8');
 const scripting = {};
-globalThis.browser = { runtime: { getManifest: () => ({ version: '0.5.0' }) }, scripting };
+globalThis.browser = { runtime: { getManifest: () => ({ version: '0.6.0' }) }, scripting };
 const { runInPage } = await import('../extension/src/bg/page.js');
 
 function fixture(t) {

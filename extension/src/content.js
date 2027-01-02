@@ -3678,6 +3678,84 @@
   }
 
   // ---------------------------------------------------------------------------
+  // File inputs. The server sends the bytes in pieces; the page sees nothing until all have arrived.
+
+  const UPLOAD_IDLE_MS = 60_000;
+  const uploads = new Map();
+  let uploadCount = 0;
+
+  /** The file input at `ref`, or the only one in the smallest part of the page around it. */
+  function fileInputFor(ref) {
+    const isFile = (el) => el?.localName === 'input' && el.type === 'file';
+    const start = ref ? resolveRef(ref) : document.documentElement;
+    if (isFile(start)) return start;
+    if (isFile(start.control)) return start.control; // a label
+    for (let n = start; n; n = n.parentElement || n.getRootNode()?.host || null) {
+      const inputs = deepQueryAll('input', n).filter(isFile);
+      if (inputs.length === 1) return inputs[0];
+      if (inputs.length > 1) {
+        const list = inputs.slice(0, 10).map((el) => `- ${describe(el)}${el.accept ? ` accepts ${truncate(el.accept, 80)}` : ''}`).join('\n');
+        throw new AgentError(`${inputs.length} file inputs match. Pass the ref of one:\n${list}`);
+      }
+    }
+    throw new AgentError('This page has no file input. Some pages add it only after a button or menu is opened; if that does not help, ask the user to add the file.');
+  }
+
+  function checkFileInput(input, count) {
+    if (!input.isConnected) throw new AgentError('The file input is no longer on the page, so nothing was added. Read the page and try again.');
+    if (input.matches(':disabled')) throw new AgentError(`${describe(input)} is disabled, so nothing was added.`);
+    if (input.webkitdirectory) throw new AgentError(`${describe(input)} takes a folder. Ask the user to choose it.`);
+    if (count > 1 && !input.multiple) throw new AgentError(`${describe(input)} takes one file, not ${count}. Nothing was added.`);
+  }
+
+  function uploadFor(id) {
+    const up = uploads.get(id);
+    if (!up) throw new AgentError('The upload expired or the page was reloaded, so nothing was added. Try again.');
+    clearTimeout(up.timer);
+    up.timer = setTimeout(() => uploads.delete(id), UPLOAD_IDLE_MS);
+    return up;
+  }
+
+  function uploadStart({ ref, files }) {
+    const input = fileInputFor(ref);
+    checkFileInput(input, files.length);
+    const id = `${DOC_TAG}.u${++uploadCount}`;
+    uploads.set(id, { input, files: files.map((f) => ({ ...f, parts: [], got: 0 })) });
+    uploadFor(id);
+    return { id };
+  }
+
+  function uploadPiece({ id, file, offset, data }) {
+    const f = uploadFor(id).files[file];
+    if (f?.got !== offset) throw new AgentError('The file arrived out of order, so nothing was added. Try again.');
+    const raw = atob(data);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    f.parts.push(new Blob([bytes])); // the browser can keep blobs out of the page's memory
+    f.got += bytes.length;
+    return {};
+  }
+
+  function uploadFinish({ id }) {
+    const { input, files, timer } = uploadFor(id);
+    clearTimeout(timer);
+    uploads.delete(id);
+    checkFileInput(input, files.length);
+    const transfer = new DataTransfer();
+    for (const f of files) {
+      if (f.got !== f.size) throw new AgentError(`${quote(f.name)} arrived incomplete, so nothing was added. Try again.`);
+      transfer.items.add(new File(f.parts, f.name, { type: f.type, lastModified: f.lastModified }));
+    }
+    input.files = transfer.files;
+    if (input.files.length !== files.length) throw new AgentError(`${describe(input)} did not accept the files.`);
+    const target = describe(input); // before the events: pages often replace the input
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    fireChange(input);
+    const size = (n) => (n < 1e6 ? `${Math.ceil(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
+    return { text: `Added ${files.map((f) => `${quote(f.name)} (${size(f.size)})`).join(', ')} to ${target}. The page may still be uploading.` };
+  }
+
+  // ---------------------------------------------------------------------------
   // Viewport info for screenshots and coordinate clicks.
 
   async function viewport({ hideIndicator: hide }) {
@@ -3733,6 +3811,9 @@
     wait: waitFor,
     table: tableCmd,
     tableNext,
+    uploadStart,
+    uploadPiece,
+    uploadFinish,
     viewport,
     rect: rectOf,
     indicator: (update) => (setIndicator(update), {}),
@@ -3868,7 +3949,7 @@
   }
 
   Object.defineProperty(globalThis, '__trapInChrome', {
-    value: Object.freeze({ run, version: '0.5.0', supportsDialogs: true, _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState, compileGrep, directionCue, separateChange, docTag: DOC_TAG } }),
+    value: Object.freeze({ run, version: '0.6.0', supportsDialogs: true, _test: { parseKeys, roleOf, nameOf, describeAction, setIndicator, indicatorState, compileGrep, directionCue, separateChange, docTag: DOC_TAG } }),
     configurable: false,
     enumerable: false,
     writable: false,

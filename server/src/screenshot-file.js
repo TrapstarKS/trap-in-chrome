@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
-import { lstat, open, realpath, stat } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { configuredFolder } from './config.js';
 
 /** Opt-in folder where the screenshot tool may save images. Nothing is saved without it. */
 export const SCREENSHOT_DIR_ENV = 'TRAP_IN_CHROME_SCREENSHOT_DIR';
@@ -31,22 +32,8 @@ export function checkScreenshotName(path, format) {
 }
 
 /** The configured folder, resolved, or an error explaining how to enable saving. */
-export async function screenshotDir(env = process.env) {
-  const configured = env[SCREENSHOT_DIR_ENV];
-  if (!configured) {
-    throw new ScreenshotFileError(
-      `Saving screenshots is off. The user can turn it on by setting ${SCREENSHOT_DIR_ENV} to a folder in the MCP server's environment. Without path, the image is returned inline.`,
-    );
-  }
-  if (!isAbsolute(configured)) throw new ScreenshotFileError(`${SCREENSHOT_DIR_ENV} must be an absolute folder path.`);
-  let dir;
-  try {
-    dir = await realpath(configured);
-    if (!(await stat(dir)).isDirectory()) throw new Error('not a folder');
-  } catch {
-    throw new ScreenshotFileError(`The folder in ${SCREENSHOT_DIR_ENV} does not exist or is not a folder.`);
-  }
-  return dir;
+export function screenshotDir(env = process.env) {
+  return configuredFolder(env, SCREENSHOT_DIR_ENV, ScreenshotFileError, "Saving screenshots is off. The user can turn it on by setting %s to a folder in the MCP server's environment. Without path, the image is returned inline.");
 }
 
 function looksLike(bytes, mimeType) {

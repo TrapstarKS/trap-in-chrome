@@ -46,6 +46,19 @@ export function readJson(file, fallback) {
   }
 }
 
+/**
+ * Resolves the folder an opt-in variable points to. Errors use ErrorType, and `off` explains how
+ * to turn the feature on (%s is the variable name).
+ */
+export async function configuredFolder(env, name, ErrorType, off) {
+  const configured = env[name];
+  if (!configured) throw new ErrorType(off.replace('%s', name));
+  if (!path.isAbsolute(configured)) throw new ErrorType(`${name} must be an absolute folder path.`);
+  const dir = await fs.promises.realpath(configured).catch(() => null);
+  if (!dir || !(await fs.promises.stat(dir)).isDirectory()) throw new ErrorType(`The folder in ${name} does not exist or is not a folder.`);
+  return dir;
+}
+
 /** Writes JSON readable only by the current user, replacing the file atomically. */
 export function writeJsonPrivate(file, data) {
   ensureDir(path.dirname(file));

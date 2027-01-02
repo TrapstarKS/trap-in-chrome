@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 (2027-01-02)
+
+- New tool [`upload_file`](docs/tools.md#upload_file) adds images, videos and other files to a page's file input, up to 1 GB, including hidden inputs behind a button. It is off until the user sets `TRAP_IN_CHROME_UPLOAD_DIR`, and only files in that folder can be added. See [Files to upload](docs/security.md#files-to-upload).
+- Both components must be updated. Older extensions reject uploads before anything is sent. No browser permissions or dependencies were added.
+
 ## 0.5.0 (2027-01-01)
 
 - `click`, `hover`, `type_text`, `fill_form` and `press_key` can [answer native JavaScript dialogs](docs/tools.md#acting) during input. Accept or cancel a confirmation, send text, accept a prompt's default or cancel it. Omit `dialogs` for manual control.

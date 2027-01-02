@@ -126,6 +126,15 @@ They cannot:
 - The image data must decode to a PNG or JPEG of the expected format and stay under 25 MB.
 - The path never reaches the browser: the server removes it from the arguments before forwarding the call.
 
+## Files to upload
+
+`upload_file` can add local files to a page only when the user sets `TRAP_IN_CHROME_UPLOAD_DIR` in the MCP server's environment. Without it, nothing is read. Any page the agent may use can receive any file in that folder, so use a folder that holds only files meant to be published.
+
+- The agent passes plain file names. Folders, `..`, absolute paths, hidden files, control characters, links and anything that is not a regular file are refused. Files are opened with no-follow flags.
+- The path never reaches the browser or the page: they get the file's name, type, size, modification time and content.
+- The content travels in pieces over the local bridge. Tab scope, site access, pause and Stop are checked again for every piece, and the page sees nothing until the last one has arrived.
+- No browser permission was added. The extension cannot open files by itself.
+
 ## Sessions and tabs
 
 Each MCP server process is one agent session. When a process ends, the hub tells the browser, and the tabs that session opened go back to the user: they stay open, keep their group (marked "· done") and are never closed. If the browser missed the notice (for example, its background worker was asleep), it releases tabs of a session that has been missing from the hub's list for a minute, and on startup it releases tabs of sessions stored as ended. Live sessions never see or use each other's tabs; `tabs_list` only counts them.

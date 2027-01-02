@@ -337,7 +337,7 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
       // A page that unloads mid-action never answers; treat a started navigation as completion.
       const call = page(tab, session, ctx, cmd, args, timeoutMs);
       call.catch(() => {});
-      const verbs = { click: 'Clicked', type: 'Typed the text', fill: 'Filled the fields', keys: `Pressed ${args.keys}` };
+      const verbs = { click: 'Clicked', type: 'Typed the text', fill: 'Filled the fields', uploadFinish: 'Added the files', keys: `Pressed ${args.keys}` };
       const navigated = watcher.loadingStarted.then(() => sleep(1500)).then(() => unknown ?? { text: `${verbs[cmd] ?? 'Done'}; the page started navigating.` });
       result = await Promise.race([call, navigated]);
     } catch (err) {
@@ -961,6 +961,23 @@ export function createTools({ state, sites, activity, isPaused = () => false }) 
     async fill_form(session, args, ctx) {
       const tab = await pageTab(session, args, ctx);
       return withFooter(session, ctx, await act(session, ctx, tab, 'fill', { fields: args.fields, alerts: args.alerts, dialogs: args.dialogs }), undefined);
+    },
+
+    /** The server reads the files and sends them in steps: start, one call per piece, finish. */
+    async upload_file(session, { step, tabId, waitFor, ...args }, ctx) {
+      const tab = await pageTab(session, { tabId }, ctx);
+      if (step === 'start') {
+        const { id } = await page(tab, session, ctx, 'uploadStart', args);
+        return { text: '', upload: { id, tabId: tab.id } };
+      }
+      if (step === 'piece') {
+        await page(tab, session, ctx, 'uploadPiece', args);
+        return { text: '' };
+      }
+      if (step !== 'finish') throw new ToolError('Unknown upload step. Update the extension and server to the same version.');
+      const cond = waitArgs(waitFor);
+      const r = await act(session, ctx, tab, 'uploadFinish', args);
+      return withFooter(session, ctx, await afterAction(session, ctx, r, cond), undefined);
     },
 
     async press_key(session, args, ctx) {

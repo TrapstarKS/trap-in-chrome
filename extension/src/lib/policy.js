@@ -236,6 +236,8 @@ export function activityText(tool, args = {}) {
       return 'Typing';
     case 'fill_form':
       return Array.isArray(args.fields) && args.fields.length > 1 ? `Filling ${args.fields.length} fields` : 'Filling a field';
+    case 'upload_file':
+      return 'Adding files';
     case 'press_key':
       return `Pressing ${q(args.keys, 24)}`;
     case 'scroll':

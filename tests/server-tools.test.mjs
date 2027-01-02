@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { sessionDisplayName, shortSessionId } from '../server/src/client-name.js';
 import { checkScreenshotName } from '../server/src/screenshot-file.js';
+import { CHUNK_BYTES } from '../server/src/upload-file.js';
 import { createTools, SERVER_INSTRUCTIONS, timeoutFor, toMcpResult, TOOL_DEFINITIONS, validateArgs } from '../server/src/tools.js';
 import { shortSessionId as extensionShortId } from '../extension/src/lib/policy.js';
 import { tempDir } from './helpers.mjs';
@@ -459,4 +460,85 @@ test('sessions with the same app name get the same short id in the server and th
   const status = textOf(await createTools({ bridge, version: 'test' }).get('browser_status').handler({}));
   assert.match(status, new RegExp(`This session: Claude Code · ${shortSessionId('sess-one')}`));
   assert.match(status, new RegExp(`Other agent sessions on this hub: Claude Code · ${shortSessionId('sess-two')}`));
+});
+
+/** A browser that accepts an upload and puts the pieces back together. */
+function uploadBrowser() {
+  const got = [];
+  return {
+    got,
+    answer(name, args) {
+      assert.equal(name, 'upload_file');
+      if (args.step === 'start') {
+        for (const f of args.files) got.push({ ...f, bytes: Buffer.alloc(0) });
+        return { text: '', upload: { id: 'ab12.u1', tabId: 7 } };
+      }
+      assert.equal(args.id, 'ab12.u1');
+      assert.equal(args.tabId, 7);
+      if (args.step === 'piece') {
+        assert.equal(args.offset, got[args.file].bytes.length);
+        got[args.file].bytes = Buffer.concat([got[args.file].bytes, Buffer.from(args.data, 'base64')]);
+        return { text: '' };
+      }
+      return { text: 'Added.', tab: TAB('https://a.example/') };
+    },
+  };
+}
+
+test('upload_file sends the named files in pieces, without their path', async () => {
+  const dir = tempDir();
+  const big = Buffer.alloc(CHUNK_BYTES * 2 + 5, 'abc');
+  await writeFile(path.join(dir, 'vídeo 1.mp4'), big);
+  await writeFile(path.join(dir, 'empty.bin'), '');
+  const browser = uploadBrowser();
+  const bridge = fakeBridge(browser.answer);
+  const upload = createTools({ bridge, version: 'test', env: { TRAP_IN_CHROME_UPLOAD_DIR: dir } }).get('upload_file').handler;
+  const r = await upload({ files: ['vídeo 1.mp4', 'empty.bin'], ref: 'ab12.e3', waitFor: { text: 'Done' } });
+  assert.ok(!r.isError, textOf(r));
+  assert.match(textOf(r), /^Added\.\n\nTab 7/);
+  assert.deepEqual(browser.got.map((f) => [f.name, f.size, f.type]), [['vídeo 1.mp4', big.length, 'video/mp4'], ['empty.bin', 0, '']]);
+  assert.ok(browser.got[0].bytes.equals(big));
+  assert.deepEqual(bridge.calls.map((c) => c.args.step), ['start', 'piece', 'piece', 'piece', 'finish']);
+  assert.equal(bridge.calls[0].args.ref, 'ab12.e3');
+  assert.deepEqual(bridge.calls.at(-1).args.waitFor, { text: 'Done' });
+  assert.ok(!JSON.stringify(bridge.calls.map((c) => ({ ...c.args, data: '' }))).includes(dir));
+});
+
+test('upload_file is off without a folder and never leaves it', async () => {
+  const bridge = fakeBridge(() => assert.fail('nothing may reach the browser'));
+  const withDir = (env) => createTools({ bridge, version: 'test', env }).get('upload_file').handler;
+  assert.match(textOf(await withDir({})({ files: ['a.jpg'] })), /is off.*TRAP_IN_CHROME_UPLOAD_DIR/);
+  const root = tempDir();
+  const dir = path.join(root, 'ok');
+  await mkdir(path.join(dir, 'folder'), { recursive: true });
+  await writeFile(path.join(root, 'secret.txt'), 'secret');
+  await writeFile(path.join(dir, 'a.jpg'), 'a');
+  await writeFile(path.join(dir, '.env'), 'secret');
+  await symlink(path.join(root, 'secret.txt'), path.join(dir, 'link.txt'));
+  const upload = withDir({ TRAP_IN_CHROME_UPLOAD_DIR: dir });
+  for (const name of ['../secret.txt', path.join(root, 'secret.txt'), 'folder/x', 'folder\\x', '.env', '..', '', 'a.jpg:x', 'a\n.jpg']) {
+    const r = await upload({ files: [name] });
+    assert.ok(r.isError && /plain file names/.test(textOf(r)), name);
+  }
+  for (const name of ['link.txt', 'folder', 'b.jpg']) {
+    const r = await upload({ files: ['a.jpg', name] });
+    assert.ok(r.isError, name);
+    assert.match(textOf(r), /is not a file in the upload folder\. Files there: "a\.jpg"\./);
+  }
+  assert.match(textOf(await upload({ files: ['a.jpg', 'a.jpg'] })), /twice/);
+  assert.match(textOf(await upload({ files: ['a.jpg'], step: 'finish' })), /Invalid arguments/);
+  assert.equal(bridge.calls.length, 0);
+});
+
+test('upload_file stops at the first refusal of the browser', async () => {
+  const dir = tempDir();
+  await writeFile(path.join(dir, 'a.jpg'), 'a');
+  const bridge = fakeBridge((name, args) => {
+    if (args.step === 'start') return { text: '', upload: { id: 'ab12.u1', tabId: 7 } };
+    throw new Error('The user paused all agents.');
+  });
+  const r = await createTools({ bridge, version: 'test', env: { TRAP_IN_CHROME_UPLOAD_DIR: dir } }).get('upload_file').handler({ files: ['a.jpg'] });
+  assert.ok(r.isError);
+  assert.match(textOf(r), /paused all agents/);
+  assert.deepEqual(bridge.calls.map((c) => c.args.step), ['start', 'piece']);
 });

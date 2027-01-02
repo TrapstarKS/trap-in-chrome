@@ -358,6 +358,21 @@ Values by control type:
 
 Fields are filled in order. If a control disappears, an option is disabled or ambiguous, or the page cancels or immediately reverses an edit, the tool stops and reports the fields completed so far and the one that failed. Earlier changes remain in place. Password, payment and one-time code protections also apply to recognized sensitive select controls.
 
+### `upload_file`
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `files` | array, required | Plain file names inside the upload folder, for example `["photo.jpg"]`. Up to 20. |
+| `ref` | string | The file input, its button or label, or the area around it. Without it, the page's only file input is used, even a hidden one. |
+| `waitFor` | object | Wait afterwards, for example until the page shows the finished upload. |
+| `tabId` | integer | See `tabs_list`. |
+
+Adds images, videos, documents or any other files to an `<input type="file">`, as if you had picked them, and sends the input's `input` and `change` events. Most pages start uploading at once. The tool does not submit the form.
+
+**Turning it on.** It works only when the user starts the MCP server with `TRAP_IN_CHROME_UPLOAD_DIR` set to a folder. Names with folders, hidden files and links are refused. A wrong name lists the files in the folder. See [Files to upload](security.md#files-to-upload).
+
+The files may have up to 1 GB in total. The page sees them only after every byte has arrived, so a failed or stopped transfer adds nothing. If several file inputs match, the error lists them with refs. Pages that only accept a drop, and inputs that take a folder, are not supported.
+
 ### `press_key`
 
 | Argument | Type | Description |

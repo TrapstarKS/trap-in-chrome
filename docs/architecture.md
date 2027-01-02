@@ -22,6 +22,7 @@ server/                 MCP server (Node.js 22+, no dependencies)
   src/bridge.js         Hub election and failover; one Bridge per MCP session
   src/hub.js            Loopback HTTP server, upgrade policy, auth, routing to browsers
   src/peer.js           Client used by non-hub processes to reach the hub
+  src/upload-file.js    Opt-in upload folder: name checks and reading files in pieces
   src/ws.js             Minimal RFC 6455 server endpoint
   src/auth.js           Pairing codes, HMAC helpers
   src/pairing-store.js  pairings.json

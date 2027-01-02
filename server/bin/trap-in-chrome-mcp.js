@@ -43,6 +43,9 @@ Environment:
   TRAP_IN_CHROME_SCREENSHOT_DIR
                         Folder where the screenshot tool may save images (its path
                         argument). Off unless set.
+  TRAP_IN_CHROME_UPLOAD_DIR
+                        The only folder whose files upload_file may add to pages.
+                        Off unless set.
 `;
 
 async function serve() {

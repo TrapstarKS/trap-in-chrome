@@ -9,6 +9,7 @@
 //                               [--mode both|default|restricted] [--client "Smoke Test"] [--show]
 // Env:   CHROME_PATH, OPERA_PATH, FIREFOX_PATH to override browser locations.
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -388,6 +389,20 @@ const PANEL = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title
 <body><div class="app"><nav class="rail" aria-label="Rail"><a href="#a">Inbox</a></nav>
 <main class="scroller"><h1>Panel</h1><div class="content"></div><p>End of panel</p></main></div></body></html>`;
 
+// A hidden file input behind a button, like most upload pages, and two more in a form.
+const UPLOAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Upload</title></head><body><main><h1>Upload</h1>
+<div id="drop"><p>Drop a video here</p><button type="button">Select video</button><input id="video" type="file" accept="video/*" style="display:none"></div>
+<form><label>Photos <input id="photos" type="file" multiple></label><label>Contract <input id="contract" type="file" disabled></label></form>
+<p id="out" role="status"></p></main>
+<script>document.addEventListener('change', async (e) => {
+  const lines = [];
+  for (const f of e.target.files) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()));
+    lines.push([e.target.id, f.name, f.type, f.size, [...hash.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')].join(' '));
+  }
+  document.getElementById('out').textContent = 'Received: ' + lines.join('; ');
+});</script></body></html>`;
+
 function startFixture({ other } = {}) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -401,6 +416,7 @@ function startFixture({ other } = {}) {
       if (url.pathname === '/app') return html(APP);
       if (url.pathname === '/panel') return html(PANEL);
       if (url.pathname === '/kpi') return html(KPI);
+      if (url.pathname === '/upload') return html(UPLOAD);
       if (url.pathname === '/csp') {
         // A strict policy: no inline styles or scripts from the page or anyone else.
         return html('<!doctype html><title>Strict CSP</title><h1>Strict CSP page</h1><p>Inline styles are not allowed here.</p>', 200, {
@@ -836,7 +852,13 @@ async function main() {
   const bridgePort = await freePort();
   const shotDir = path.join(work, 'screenshots');
   fs.mkdirSync(shotDir);
-  const mcpEnv = { TRAP_IN_CHROME_HOME: path.join(work, 'config'), TRAP_IN_CHROME_PORT: String(bridgePort), TRAP_IN_CHROME_LOG: 'info', TRAP_IN_CHROME_SCREENSHOT_DIR: shotDir };
+  const uploadDir = path.join(work, 'uploads');
+  fs.mkdirSync(uploadDir);
+  const video = crypto.randomBytes(7 * 1024 * 1024 + 11); // several pieces
+  fs.writeFileSync(path.join(uploadDir, 'clip.mp4'), video);
+  fs.writeFileSync(path.join(uploadDir, 'um.jpg'), 'one');
+  fs.writeFileSync(path.join(uploadDir, 'dois.png'), 'two');
+  const mcpEnv = { TRAP_IN_CHROME_UPLOAD_DIR: uploadDir, TRAP_IN_CHROME_HOME: path.join(work, 'config'), TRAP_IN_CHROME_PORT: String(bridgePort), TRAP_IN_CHROME_LOG: 'info', TRAP_IN_CHROME_SCREENSHOT_DIR: shotDir };
   const mcp = startMcp(mcpEnv);
   const driver = BROWSER === 'firefox' ? new BidiDriver(exe, profile) : new CdpDriver(exe, profile);
 
@@ -1562,6 +1584,33 @@ async function main() {
         assert(/Scrolled down \d+px in main/.test(r.text) && /Window: does not scroll/.test(r.text), r.text);
         const shot = await mcp.call('screenshot');
         assert(/Scroll container main/.test(shot.text), shot.text);
+      });
+
+      await check('upload_file fills hidden and multiple file inputs with the exact bytes', async () => {
+        await useApp();
+        const nav = await mcp.call('navigate', { url: `${site}/upload` });
+        assert(!nav.isError, nav.text);
+        const sha = (b) => crypto.createHash('sha256').update(b).digest('hex').slice(0, 16);
+        const several = await mcp.call('upload_file', { files: ['clip.mp4'] });
+        assert(several.isError && /3 file inputs match/.test(several.text), several.text);
+        snapshot = (await mcp.call('read_page')).text;
+        const big = await mcp.call('upload_file', { files: ['clip.mp4'], ref: ref(/button "Select video"/), waitFor: { text: 'Received:' } });
+        assert(!big.isError && /Added "clip\.mp4" \(7\.3 MB\)/.test(big.text), big.text);
+        const first = await mcp.call('get_text');
+        assert(first.text.includes(`video clip.mp4 video/mp4 ${video.length} ${sha(video)}`), first.text);
+        const inputs = (await mcp.call('find', { selector: 'input[type=file]' })).text;
+        const at = (name) => new RegExp(`"${name}[^\\n]*\\[ref=([a-z0-9]{4}\\.e\\d+)\\]`).exec(inputs)?.[1];
+        const two = await mcp.call('upload_file', { files: ['um.jpg', 'dois.png'], ref: at('Photos'), waitFor: { text: 'dois.png' } });
+        assert(!two.isError, `${two.text}\n${inputs}`);
+        const second = await mcp.call('get_text');
+        assert(second.text.includes(`photos um.jpg image/jpeg 3 ${sha('one')}; photos dois.png image/png 3 ${sha('two')}`), second.text);
+        const many = await mcp.call('upload_file', { files: ['um.jpg', 'dois.png'], ref: ref(/button "Select video"/) });
+        assert(many.isError && /takes one file, not 2/.test(many.text), many.text);
+        const disabled = await mcp.call('upload_file', { files: ['um.jpg'], ref: at('Contract') });
+        assert(disabled.isError && /disabled/.test(disabled.text), disabled.text);
+        const outside = await mcp.call('upload_file', { files: ['../config/hub.secret'] });
+        assert(outside.isError && /plain file names/.test(outside.text), outside.text);
+        return `${video.length} bytes`;
       });
 
       await check('screenshot: clip, save to the configured folder, and focus false', async () => {

@@ -2,6 +2,7 @@ import { BridgeError, ERR } from './errors.js';
 import { MAX_CALL_MS } from './hub.js';
 import { sessionDisplayName } from './client-name.js';
 import { checkScreenshotName, ensureFree, saveScreenshot, screenshotDir, ScreenshotFileError } from './screenshot-file.js';
+import { closeUploads, openUploads, readPieces, UploadFileError } from './upload-file.js';
 
 const TAB_ID = { type: 'integer', description: 'Tab id from tabs_list. Defaults to the current tab of this session.' };
 const READ_TAB_ID = {
@@ -357,6 +358,25 @@ export const TOOL_DEFINITIONS = [
         tabId: TAB_ID,
       },
       required: ['fields'],
+      additionalProperties: false,
+    },
+    annotations: ACTION,
+  },
+  {
+    name: 'upload_file',
+    title: 'Add files',
+    browser: true,
+    description:
+      'Adds local files (images, videos, documents) to a file input, as if the user had picked them. files are plain names inside the one folder the user allowed for uploads; a wrong name lists what is there. ref can be the input, its button or its drop area; without ref, uses the page\'s only file input, even a hidden one. The page usually starts uploading at once: pass waitFor to wait for its result. This does not submit or publish anything by itself.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'File names, for example ["photo.jpg"]. Several only when the input accepts several.' },
+        ref: REF,
+        waitFor: WAIT_FOR,
+        tabId: TAB_ID,
+      },
+      required: ['files'],
       additionalProperties: false,
     },
     annotations: ACTION,
@@ -754,6 +774,7 @@ export function createTools({ bridge, version, env = process.env }) {
     const def = defs.get(name);
     const invalid = validateArgs(def.inputSchema, args);
     if (invalid) return errorResult(`Invalid arguments: ${invalid}`);
+    if (name === 'upload_file') return uploadFiles(args, browserId);
     let forward = args;
     let save = null;
     if (name === 'screenshot' && args.path !== undefined) {
@@ -786,6 +807,28 @@ export function createTools({ bridge, version, env = process.env }) {
       }
     }
     return toMcpResult(result);
+  }
+
+  /**
+   * Sends files to the page in pieces. The browser gets names, sizes and bytes, never a path. Each
+   * piece is a separate call, so tab scope, site access and Stop are checked again every time.
+   */
+  async function uploadFiles({ files: names, ref, waitFor, tabId }, browserId) {
+    let files = [];
+    const send = async (args) => (await bridge.call({ browserId, name: 'upload_file', args, timeoutMs: timeoutFor('upload_file', args) })).result;
+    try {
+      files = await openUploads(names, env);
+      const start = await send({ step: 'start', ref, tabId, files: files.map(({ handle, ...meta }) => meta) });
+      const target = start.upload;
+      for (const [file, source] of files.entries()) {
+        for await (const piece of readPieces(source)) await send({ step: 'piece', ...target, file, ...piece });
+      }
+      return toMcpResult(await send({ step: 'finish', ...target, waitFor }));
+    } catch (err) {
+      return errorResult(err instanceof UploadFileError ? err.message : await explain(err));
+    } finally {
+      await closeUploads(files);
+    }
   }
 
   async function browserStatus(args = {}) {

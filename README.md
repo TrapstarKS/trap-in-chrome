@@ -6,7 +6,7 @@
 
 <p align="center">
   Control Chrome, Opera GX and Firefox from an MCP client on your computer.<br>
-  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">21 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://github.com/TrapstarKS/trap-in-chrome/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/tools.md">22 tools</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 ---
@@ -50,7 +50,7 @@ While an agent works in a tab, the page glows softly at the edges and a small pi
 
 ## Quick start
 
-Version 0.5.0 can answer JavaScript confirmations and prompts during input. Install its extension and MCP server together, restart your MCP client and reload open tabs after updating.
+Version 0.6.0 can add images, videos and other files to a page from one folder you allow. Install its extension and MCP server together, restart your MCP client and reload open tabs after updating.
 
 You need **Node.js 22 or newer** (tested on 24) and a supported browser: Chrome or another Chromium browser 116+, or Firefox for desktop 140+.
 
@@ -60,10 +60,10 @@ Download **one browser package** and **the MCP server** from the [latest release
 
 | File | For |
 | --- | --- |
-| [`trap-in-chrome-chromium-0.5.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/trap-in-chrome-chromium-0.5.0.zip) | Chrome, Opera GX and other Chromium browsers |
-| [`trap-in-chrome-firefox-0.5.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/trap-in-chrome-firefox-0.5.0.zip) | Firefox |
-| [`trap-in-chrome-mcp-0.5.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/trap-in-chrome-mcp-0.5.0.zip) | The MCP server (all platforms) |
-| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.5.0/SHA256SUMS.txt) | Checksums |
+| [`trap-in-chrome-chromium-0.6.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.6.0/trap-in-chrome-chromium-0.6.0.zip) | Chrome, Opera GX and other Chromium browsers |
+| [`trap-in-chrome-firefox-0.6.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.6.0/trap-in-chrome-firefox-0.6.0.zip) | Firefox |
+| [`trap-in-chrome-mcp-0.6.0.zip`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.6.0/trap-in-chrome-mcp-0.6.0.zip) | The MCP server (all platforms) |
+| [`SHA256SUMS.txt`](https://github.com/TrapstarKS/trap-in-chrome/releases/download/v0.6.0/SHA256SUMS.txt) | Checksums |
 
 To verify just the files you downloaded, compare `shasum -a 256 *.zip` on macOS, `sha256sum *.zip` on Linux or `Get-FileHash *.zip` in PowerShell with the entries in `SHA256SUMS.txt`.
 
@@ -161,6 +161,7 @@ Some things never change with these settings:
 | `hover` | Sends pointer events to an element. |
 | `type_text` | Types into inputs, text areas and rich editors. |
 | `fill_form` | Sets many fields in one call: text, selects, checkboxes, radios, dates. |
+| `upload_file` | Adds images, videos or documents from a folder you choose to a file input. Off until you set the folder. |
 | `press_key` | Presses keys and combos such as `Enter`, `Tab` or `Control+A`. |
 | `scroll` | Scrolls the page, an app's scrolling panel or an element, or scrolls an element into view. |
 | `wait_for` | Waits for text (inside an element if given), a number of matches, stable content, or a delay. |
@@ -203,7 +204,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Loopback only.** The bridge listens on `127.0.0.1`. It rejects web-page origins, unexpected `Host` headers (DNS rebinding) and unauthenticated clients.
 - **Pairing.** One-time 8-character codes expire after 10 minutes and burn after 5 wrong attempts. Both sides prove they know the code before a key is issued.
 - **Access you choose.** By default agents may use every regular tab and every site you have not blocked. In restricted mode they use only tabs they opened or you shared, and each new site (origin) needs your approval; redirects to a new origin ask again. Blocked sites, private windows and browser pages are always off limits.
-- **Page access.** The tools work on HTTP and HTTPS pages. Agents cannot read local files, run shell commands, execute arbitrary JavaScript or access the cookie API. Text input tools reject password fields and recognized payment and one-time code fields.
+- **Page access.** The tools work on HTTP and HTTPS pages. Agents cannot run shell commands, execute arbitrary JavaScript or access the cookie API. Text input tools reject password fields and recognized payment and one-time code fields.
+- **Files to upload.** Agents cannot read local files, except to add files from one folder to a page after you set [`TRAP_IN_CHROME_UPLOAD_DIR`](docs/security.md#files-to-upload).
 - **Screenshot files.** Screenshots are returned to the MCP client. To let the server save images as well, set [`TRAP_IN_CHROME_SCREENSHOT_DIR`](docs/security.md#screenshot-files) to an existing folder. The server only creates new images in that folder.
 - **Visible and revocable.** The tab an agent is using carries an "AI" badge and the on-page indicator with the app's name. Stop on any page, or the toolbar switch, pauses all agents. You can revoke pairing in settings, or run `trap-in-chrome-mcp revoke --all`.
 
@@ -217,7 +219,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tables whose rows are virtualized (rows are removed while scrolling) are read as far as they are in the page. `extract_table` marks the result incomplete when the grid advertises more rows (`aria-rowcount`, `aria-rowindex`); a grid that recycles rows without saying so cannot be detected.
 - `get_text` `grep` supports a regular-expression subset (no back-references or lookaround); see [docs/tools.md](docs/tools.md#get_text).
 - Input tools handle native JavaScript dialogs synchronously in the top page. They report `alert()` by default. Delayed dialogs, frames, saved function references and dialogs already on screen may still need your attention.
-- File uploads, downloads and browser UI are out of scope.
+- `upload_file` works with file inputs in the page. Drop areas without one, folder pickers, downloads and browser UI are out of scope.
 - Firefox needs a signed build for permanent installs. The release archive can be loaded temporarily or submitted to addons.mozilla.org.
 - The extension is not yet in the Chrome Web Store or addons.mozilla.org.
 

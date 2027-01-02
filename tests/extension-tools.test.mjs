@@ -608,3 +608,26 @@ test('a tab belongs to one session, even when the browser names another session 
   assert.equal(state.sessions[AGENT.id].tabIds.includes(tabId), false, 'no shared ownership');
   assert.notEqual(state.sessions[AGENT.id].currentTabId, tabId);
 });
+
+test('upload_file checks access, pause and the tab again for every step', async () => {
+  fake.hooks.agent = (cmd) => (cmd === 'uploadStart' ? { id: 'rp12.u1' } : cmd.startsWith('upload') ? { text: 'Added.' } : undefined);
+  const sent = () => fake.log.agent.filter((a) => a.cmd.startsWith('upload')).map((a) => a.cmd);
+  const files = [{ name: 'a.jpg', size: 1, type: 'image/jpeg', lastModified: 1 }];
+  const { upload } = await run('upload_file', { step: 'start', tabId: report.id, files });
+  assert.deepEqual(upload, { id: 'rp12.u1', tabId: report.id });
+  const piece = { step: 'piece', ...upload, file: 0, offset: 0, data: 'YQ==' };
+  await run('upload_file', piece);
+  assert.match((await run('upload_file', { step: 'finish', ...upload })).text, /^Added\./);
+  assert.deepEqual(sent(), ['uploadStart', 'uploadPiece', 'uploadFinish']);
+
+  await updateSettings({ blockedSites: ['reports.example.com'] });
+  await assert.rejects(run('upload_file', piece), /blocked/);
+  await updateSettings({ blockedSites: [], tabScope: 'agent' });
+  await assert.rejects(run('upload_file', piece), /share/);
+  await updateSettings({ tabScope: 'all' });
+  paused = true;
+  await assert.rejects(run('upload_file', piece), /paused/);
+  paused = false;
+  await assert.rejects(run('upload_file', { step: 'other', ...upload }), /same version/);
+  assert.equal(sent().length, 3);
+});
